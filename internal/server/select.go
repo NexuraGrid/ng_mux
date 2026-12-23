@@ -46,6 +46,7 @@ func (s *session) startSelect(ms *mouseState, w *window, p *pane, cols, content,
 		return changed
 	}
 
+	entered := p.copy == nil
 	w.enterCopyPane(p.id, cols, content, true) // no-op if already in copy-mode
 	line := p.copy.view.Line(p.copy.lineAt(ly))
 	x0, x1 := 0, len(line)-1
@@ -53,7 +54,10 @@ func (s *session) startSelect(ms *mouseState, w *window, p *pane, cols, content,
 		x0, x1 = wordAt(line, lx)
 	}
 	if x1 < x0 {
-		return true // a blank spot: nothing to select
+		if entered {
+			p.copy = nil // a blank spot: nothing to select, so do not pause for it
+		}
+		return true
 	}
 	p.copy.setAnchor(x0, ly)
 	p.copy.cx, p.copy.cy = min(x1, p.copy.cols-1), ly
@@ -130,6 +134,14 @@ func (s *session) finishSelect(ms *mouseState, w *window) bool {
 		return true
 	}
 	text := p.copy.selectedText()
+	if strings.TrimSpace(text) == "" {
+		// Only blanks: keep the clipboard, and nothing is left to highlight.
+		p.copy.hasSel = false
+		if p.copy.mouse && p.copy.offset == 0 {
+			p.copy = nil
+		}
+		return true
+	}
 	s.copied(text)
 	ms.copied = text
 	return true

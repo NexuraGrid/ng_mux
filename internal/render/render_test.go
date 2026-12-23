@@ -408,3 +408,21 @@ func TestPaintBridgesShortGaps(t *testing.T) {
 		t.Errorf("a bold cell was rewritten in the plain style: %q", out)
 	}
 }
+
+// The bar is drawn in reverse video, so a palette's StatusFG is what shows
+// behind its text. Modern's bar must come out dark grey with light text.
+func TestModernStatusBarIsDark(t *testing.T) {
+	pal := theme.Modern()
+	f := ComposeThemedInto(nil, 10, 2, nil, []StatusSegment{{Text: "x", FG: theme.Inherit, BG: theme.Inherit},
+		{Text: "y", FG: pal.Tab.FG, BG: pal.Tab.BG}}, &pal)
+	for x, wantText := range []uint32{252, 246} {
+		c := f.at(x, 1)
+		text, back := c.FG, c.BG
+		if c.Attr&vterm.AttrReverse != 0 {
+			text, back = back, text
+		}
+		if text != wantText || back != 236 {
+			t.Errorf("cell %d shows text %d on %d, want %d on 236", x, text, back, wantText)
+		}
+	}
+}

@@ -323,3 +323,50 @@ func TestStatusMessageShowsAndExpires(t *testing.T) {
 		t.Fatal("still dirty after the message was wiped")
 	}
 }
+
+// A finished selection must not eat what is typed next: only Ctrl-C (copy) and
+// Esc (dismiss) are for it, everything else reaches the child whole.
+func TestTypingAfterMouseCopyReachesTheChild(t *testing.T) {
+	for in, want := range map[string]string{
+		"yarn install\r": "yarn install\r", "\r": "\r", "\n": "\n", "q": "q", "Q": "Q",
+		"\x1b[5~": "\x1b[5~", "\x1b[6~": "\x1b[6~", "\x1b": "", "\x03": "",
+	} {
+		_, ff, sess := setupSession(t)
+		id := activePane(sess)
+		ff.byID(id).scr.fillCh = 'x'
+		ff.byID(id).scr.setHistoryLen(50)
+		r := activeRect(sess)
+		var ms mouseState
+		sess.mouseAs(&ms, protocol.MousePress, r.X, r.Y, 0)
+		sess.mouseAs(&ms, protocol.MouseDrag, r.X+3, r.Y, 0)
+		sess.mouseAs(&ms, protocol.MouseRelease, r.X+3, r.Y, 0)
+		sess.input([]byte(in))
+		if got := ff.byID(id).pt.sentToChild(); got != want {
+			t.Errorf("typed %q: child got %q, want %q", in, got, want)
+		}
+		if paneCopyActive(sess, id) {
+			t.Errorf("typed %q: the pane is still paused", in)
+		}
+	}
+}
+
+// Gestures that select nothing (double or triple click on a blank spot, a drag
+// over blanks) leave the pane live.
+func TestSelectingBlanksDoesNotPauseThePane(t *testing.T) {
+	sess, vt := realPaneSession(t, 50)
+	vt.Write([]byte("word"))
+	id := activePane(sess)
+	var ms mouseState
+	for i := 1; i <= 3; i++ {
+		sess.mouseAs(&ms, protocol.MousePress, 20, 3, 0)
+		sess.mouseAs(&ms, protocol.MouseRelease, 20, 3, 0)
+		if paneCopyActive(sess, id) {
+			t.Fatalf("click %d on a blank spot paused the pane", i)
+		}
+	}
+	sess.mouseAs(&ms, protocol.MousePress, 30, 5, 0)
+	sess.mouseAs(&ms, protocol.MouseDrag, 40, 6, 0)
+	if _, yank := sess.mouseAs(&ms, protocol.MouseRelease, 40, 5, 0); yank != "" || paneCopyActive(sess, id) {
+		t.Fatalf("a drag over blanks copied %q, paused=%v", yank, paneCopyActive(sess, id))
+	}
+}

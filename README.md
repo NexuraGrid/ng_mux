@@ -226,7 +226,8 @@ With the mouse on, releasing a selection copies it; the status bar confirms it.
 | from an app that uses the mouse (`nvim`, `micro`, `htop`) | `Alt`+drag, or `Ctrl-b [` and then drag |
 
 The selection stays highlighted until the next key or click. While it is,
-`Ctrl-C` copies it again instead of interrupting the program. A selection never
+`Ctrl-C` copies it again instead of interrupting the program, and `Esc` only
+dismisses it; anything else you type reaches the program. A selection never
 crosses the pane's border, and a line the terminal wrapped is copied as one.
 
 Copied text goes to the paste buffer (`Ctrl-b ]`) and the system clipboard: with

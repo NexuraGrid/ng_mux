@@ -22,9 +22,9 @@ import (
 //	Enter, y or Ctrl-C           copy the selection and exit (exit if none)
 //	Esc or q                     exit without copying
 //
-// Entered with the mouse (see mouse), only PageUp / PageDown, Esc and q keep
-// their meaning, plus the copy keys while there is a selection. Any other key
-// goes back to the live screen and on to the child, as in a plain terminal.
+// Entered with the mouse (see mouse), Esc still exits and Ctrl-C copies while
+// there is a selection; scrolled back, so do PageUp / PageDown and q. Any other
+// key goes back to the live screen and on to the child, as in a plain terminal.
 type copyState struct {
 	view   *vterm.Frozen
 	offset int // lines between the bottom of the viewport and the bottom of view
@@ -134,15 +134,20 @@ func (c *copyState) keepAfterYank() bool {
 
 // key applies one key (see nextKey) and says what becomes of the mode.
 func (c *copyState) key(k []byte) copyAction {
+	if c.mouse {
+		switch key := string(k); {
+		case key == "\x1b", key == "\x03" && c.hasSel:
+		case c.offset > 0 && (key == "q" || key == "Q" || key == "\x1b[5~" || key == "\x1b[6~"):
+		default:
+			return copyPass
+		}
+	}
 	switch string(k) {
 	case "\x1b", "q", "Q":
 		return copyExit
 	case "\r", "\n", "y", "\x03":
-		switch {
-		case c.hasSel:
+		if c.hasSel {
 			return copyYank
-		case c.mouse:
-			return copyPass
 		}
 		return copyExit
 	case "\x1b[5~": // PageUp
@@ -156,12 +161,6 @@ func (c *copyState) key(k []byte) copyAction {
 		return copyStay
 	case string(pasteStart):
 		return copyPass // a paste is for the child, never copy-mode keys
-	}
-	if c.mouse {
-		return copyPass
-	}
-
-	switch string(k) {
 	case "g":
 		c.offset, c.cy = c.maxOffset(), 0
 	case "G":
