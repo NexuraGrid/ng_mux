@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 
 	"github.com/MauricioJC3/ng_mux/internal/render"
@@ -9,81 +10,79 @@ import (
 )
 
 // copyState is a pane's scrollback/selection mode. While it is non-nil the
-// pane's keystrokes drive the scroller instead of the child process.
+// pane shows view, a picture of its scrollback and screen taken on entering:
+// the child keeps running and printing, but nothing the user is reading moves.
+//
+// Entered with the copy-mode command, keys drive the scroller:
 //
 //	arrows / PageUp / PageDown   move the copy cursor; at an edge, scroll
+//	Home / End                   jump to the start / end of the row
 //	g / G                        jump to oldest / newest
 //	Space                        start (or restart) a selection at the cursor
-//	Enter or y                   copy the selection to the paste buffer, exit
+//	Enter, y or Ctrl-C           copy the selection and exit (exit if none)
 //	Esc or q                     exit without copying
+//
+// Entered with the mouse (see mouse), only PageUp / PageDown, Esc and q keep
+// their meaning, plus the copy keys while there is a selection. Any other key
+// goes back to the live screen and on to the child, as in a plain terminal.
 type copyState struct {
-	offset int // scrollback lines above the live bottom
-	rows   int // viewport height this mode was entered with
+	view   *vterm.Frozen
+	offset int // lines between the bottom of the viewport and the bottom of view
+	rows   int // viewport size
 	cols   int
 
-	// seen is vterm.Term.ScrolledTotal() as of the last sync (or as of
-	// entering copy-mode). See sync for why this anchors the view.
-	seen uint64
+	// mouse marks a mode the user got into with the wheel or by dragging a
+	// selection. They may not even know they are in a mode, so typing must
+	// never be swallowed.
+	mouse bool
 
 	cx, cy int // copy cursor, in viewport coordinates
 
 	hasSel bool
-	ax     int   // selection anchor column
-	aLine  int64 // selection anchor line, as an absolute line number (see lineAt)
+	ax     int // selection anchor column
+	aLine  int // selection anchor line in view, so it stays on its text
 }
 
-// lineAt converts viewport row y to an absolute line number: the count of
-// lines ever pushed into history (seen) plus the row's position relative to
-// the top of the live screen. Scrolling the view (offset) or a sync (which
-// moves seen and offset together) leaves a given line's number unchanged, so
-// an anchor stored this way stays on the same text. Callers sync first.
-func (c *copyState) lineAt(y int) int64 {
-	return int64(c.seen) + int64(y) - int64(c.offset)
+func newCopyState(view *vterm.Frozen, cols, rows int) *copyState {
+	return &copyState{view: view, rows: rows, cols: cols, cx: 0, cy: rows - 1}
 }
 
-// rowOf is lineAt's inverse: the viewport row showing absolute line n, which
-// may be outside [0, rows) when that line is scrolled out of view.
-func (c *copyState) rowOf(n int64) int {
-	return int(n - int64(c.seen) + int64(c.offset))
+// copyAction is what a key means for the mode it was typed in.
+type copyAction int
+
+const (
+	copyStay copyAction = iota // handled; still in copy-mode
+	copyExit                   // leave copy-mode
+	copyYank                   // copy the selection, then leave (see keepAfterYank)
+	copyPass                   // leave copy-mode and give the key to the child
+)
+
+// maxOffset is offset with the oldest line at the top of the viewport.
+func (c *copyState) maxOffset() int { return max(0, c.view.Lines()-c.rows) }
+
+// scroll moves the viewport by lines (positive is back in time).
+func (c *copyState) scroll(lines int) {
+	c.offset = max(0, min(c.offset+lines, c.maxOffset()))
 }
+
+func (c *copyState) resize(cols, rows int) {
+	c.cols, c.rows = cols, rows
+	c.cx = min(c.cx, max(0, cols-1))
+	c.cy = min(c.cy, max(0, rows-1))
+	c.scroll(0)
+}
+
+// lineAt converts viewport row y to a line number in view.
+func (c *copyState) lineAt(y int) int { return c.view.Lines() - c.offset - c.rows + y }
+
+// rowOf is lineAt's inverse: the viewport row showing line n, which is outside
+// [0, rows) when that line is scrolled out of sight.
+func (c *copyState) rowOf(n int) int { return n - c.lineAt(0) }
 
 // setAnchor starts a selection at viewport cell (x, y).
 func (c *copyState) setAnchor(x, y int) {
 	c.hasSel = true
 	c.ax, c.aLine = x, c.lineAt(y)
-}
-
-func newCopyState(cols, rows int) *copyState {
-	return &copyState{rows: rows, cols: cols, cx: 0, cy: rows - 1}
-}
-
-// sync re-anchors offset against however many lines were pushed into history
-// since the last sync, so the rows the user is looking at stay fixed while a
-// worker keeps printing (bug: without this, offset counts lines above the
-// live bottom, so it silently points further and further into the past as
-// the live bottom moves down). This holds even when offset is 0 at the
-// moment of syncing: entering copy-mode freezes the exact view the user had,
-// the same way tmux's copy-mode does, rather than continuing to track new
-// output like the live screen does.
-//
-// If the history ring is at capacity and eviction claims lines the user was
-// viewing, offset clamps to histLen and the view pins at the oldest line
-// still retained — a graceful degradation, not a crash, but the view can no
-// longer track the exact original lines past that point.
-func (c *copyState) sync(total uint64, histLen int) {
-	if total <= c.seen {
-		c.seen = total
-		return
-	}
-	delta := total - c.seen
-	c.seen = total
-	c.offset += int(delta)
-	if c.offset > histLen {
-		c.offset = histLen
-	}
-	if c.offset < 0 {
-		c.offset = 0
-	}
 }
 
 // selection returns the render selection for the current viewport, or nil.
@@ -103,140 +102,154 @@ func (c *copyState) selection() *render.Selection {
 	return &render.Selection{X0: ax, Y0: ay, X1: c.cx, Y1: c.cy}
 }
 
-// selectedText extracts the selection, anchor to cursor, from vt. The anchor
-// may be scrolled out of view, so it reads one scrollback window spanning
-// both ends rather than just the visible rows. Callers sync first.
-func (c *copyState) selectedText(vt screen) string {
+// selectedText is the selection, anchor to cursor, both ends included. The
+// anchor may be scrolled out of sight.
+func (c *copyState) selectedText() string {
 	if !c.hasSel {
 		return ""
 	}
-	lo, hi := c.aLine, c.lineAt(c.cy)
-	ax, cx := c.ax, c.cx
-	if lo > hi {
-		lo, hi = hi, lo
-	}
-	// The window's bottom row is line hi: below counts the rows between hi
-	// and the bottom of the live screen. ScrollbackView clamps its offset to
-	// the history length, so when hi is on the live screen with less history
-	// than that above it (a fresh or cleared pane), the window instead ends at
-	// the screen bottom and grows downward by the rest; its top stays line lo.
-	below := int(int64(c.seen) + int64(c.rows) - 1 - hi)
-	offset := min(below, vt.HistoryLen())
-	snap := vt.ScrollbackView(offset, int(hi-lo)+1+below-offset)
-	ay := int(c.aLine - lo)
-	cy := int(c.lineAt(c.cy) - lo)
-	return extractText(snap, ax, ay, cx, cy)
+	return extractText(c.view, c.ax, c.aLine, c.cx, c.lineAt(c.cy))
 }
 
 func (c *copyState) cursor() *[2]int { return &[2]int{c.cx, c.cy} }
 
-// key applies one key chunk to the scroller state. It returns exit=true when
-// copy-mode should end, and yank=true when the caller should copy the current
-// selection to the paste buffer before exiting.
-func (c *copyState) key(data []byte, histLen int) (exit, yank bool) {
-	switch {
-	case bytes.Equal(data, []byte{0x1b}), bytes.Equal(data, []byte("q")), bytes.Equal(data, []byte("Q")):
-		return true, false
+// label is the badge drawn over the pane's corner.
+func (c *copyState) label() string {
+	if c.mouse {
+		if c.offset == 0 {
+			return " PAUSED "
+		}
+		return fmt.Sprintf(" SCROLL -%d ", c.offset)
+	}
+	top := c.maxOffset()
+	return fmt.Sprintf(" COPY %d/%d ", top-c.offset, top)
+}
 
-	case bytes.Equal(data, []byte("g")):
-		c.offset = histLen
-		c.cy = 0
-	case bytes.Equal(data, []byte("G")):
-		c.offset = 0
-		c.cy = c.rows - 1
-	case bytes.Equal(data, []byte(" ")):
+// keepAfterYank drops the selection that was just copied and reports whether
+// the mode goes on: someone reading back with the wheel stays where they were.
+func (c *copyState) keepAfterYank() bool {
+	c.hasSel = false
+	return c.mouse && c.offset > 0
+}
+
+// key applies one key (see nextKey) and says what becomes of the mode.
+func (c *copyState) key(k []byte) copyAction {
+	switch string(k) {
+	case "\x1b", "q", "Q":
+		return copyExit
+	case "\r", "\n", "y", "\x03":
+		switch {
+		case c.hasSel:
+			return copyYank
+		case c.mouse:
+			return copyPass
+		}
+		return copyExit
+	case "\x1b[5~": // PageUp
+		c.scroll(c.rows)
+		return copyStay
+	case "\x1b[6~": // PageDown
+		c.scroll(-c.rows)
+		if c.mouse && c.offset == 0 && !c.hasSel {
+			return copyExit
+		}
+		return copyStay
+	case string(pasteStart):
+		return copyPass // a paste is for the child, never copy-mode keys
+	}
+	if c.mouse {
+		return copyPass
+	}
+
+	switch string(k) {
+	case "g":
+		c.offset, c.cy = c.maxOffset(), 0
+	case "G":
+		c.offset, c.cy = 0, c.rows-1
+	case " ":
 		c.setAnchor(c.cx, c.cy)
-	case bytes.Equal(data, []byte{0x0d}), bytes.Equal(data, []byte("\n")), bytes.Equal(data, []byte("y")):
-		return true, c.hasSel
-
-	case isSeq(data, 'A'): // up
-		c.moveVertical(-1, histLen)
-	case isSeq(data, 'B'): // down
-		c.moveVertical(+1, histLen)
-	case isSeq(data, 'C'): // right
-		if c.cx < c.cols-1 {
-			c.cx++
-		}
-	case isSeq(data, 'D'): // left
-		if c.cx > 0 {
-			c.cx--
-		}
-	case isPage(data, true): // PageUp
-		c.offset += c.rows
-		if c.offset > histLen {
-			c.offset = histLen
-		}
-	case isPage(data, false): // PageDown
-		c.offset -= c.rows
-		if c.offset < 0 {
-			c.offset = 0
-		}
+	case "\x1b[A":
+		c.moveVertical(-1)
+	case "\x1b[B":
+		c.moveVertical(+1)
+	case "\x1b[C":
+		c.cx = min(c.cx+1, c.cols-1)
+	case "\x1b[D":
+		c.cx = max(c.cx-1, 0)
+	case "\x1b[H", "\x1b[1~":
+		c.cx = 0
+	case "\x1b[F", "\x1b[4~":
+		c.cx = c.cols - 1
 	}
-	return false, false
+	return copyStay
 }
 
-func (c *copyState) moveVertical(dir, histLen int) {
-	ny := c.cy + dir
-	switch {
-	case ny < 0:
-		if c.offset < histLen {
-			c.offset++
-		}
-	case ny >= c.rows:
-		if c.offset > 0 {
-			c.offset--
-		}
-	default:
+func (c *copyState) moveVertical(dir int) {
+	if ny := c.cy + dir; ny >= 0 && ny < c.rows {
 		c.cy = ny
+		return
 	}
+	c.scroll(-dir)
 }
 
-// isSeq reports whether data is the CSI arrow sequence ending in final.
-func isSeq(data []byte, final byte) bool {
-	return len(data) == 3 && data[0] == 0x1b && data[1] == '[' && data[2] == final
+// nextKey returns the first key in data: a whole CSI sequence, ESC plus one
+// character (an Alt key), an SS3 sequence, or a single byte. Clients batch what is typed
+// fast, so one input message can hold several.
+func nextKey(data []byte) []byte {
+	if len(data) < 2 || data[0] != 0x1b {
+		return data[:min(1, len(data))]
+	}
+	if data[1] == 'O' {
+		return data[:min(3, len(data))]
+	}
+	if data[1] != '[' {
+		return data[:2]
+	}
+	for i := 2; i < len(data); i++ {
+		if data[i] >= 0x40 && data[i] <= 0x7e {
+			return data[:i+1]
+		}
+	}
+	return data
 }
 
-// isPage reports whether data is ESC[5~ (up) or ESC[6~ (down).
-func isPage(data []byte, up bool) bool {
-	if len(data) != 4 || data[0] != 0x1b || data[1] != '[' || data[3] != '~' {
-		return false
+// extractText builds the text from cell (ax, al) to cell (bx, bl) of view, both
+// included, in either order. Trailing blanks are dropped, and a line the
+// terminal wrapped is joined back into one.
+func extractText(view *vterm.Frozen, ax, al, bx, bl int) string {
+	if al > bl || (al == bl && ax > bx) {
+		ax, al, bx, bl = bx, bl, ax, al
 	}
-	if up {
-		return data[2] == '5'
+	if al < 0 {
+		ax, al = 0, 0
 	}
-	return data[2] == '6'
-}
-
-// extractText builds the selected string from a viewport snapshot. Endpoints
-// are inclusive and given in viewport coordinates.
-func extractText(snap vterm.Snapshot, ax, ay, bx, by int) string {
-	a := ay*snap.Cols + ax
-	b := by*snap.Cols + bx
-	if a > b {
-		a, b = b, a
-	}
-	ax, ay = a%snap.Cols, a/snap.Cols
-	bx, by = b%snap.Cols, b/snap.Cols
-
 	var out strings.Builder
-	for y := ay; y <= by; y++ {
-		x0, x1 := 0, snap.Cols-1
-		if y == ay {
+	var line bytes.Buffer
+	for n := al; n <= bl; n++ {
+		cells := view.Line(n)
+		wraps := len(cells) > 0 && cells[len(cells)-1].Wrap
+		x0, x1 := 0, len(cells)-1
+		if n == al {
 			x0 = ax
 		}
-		if y == by {
-			x1 = bx
+		if n == bl {
+			x1 = min(x1, bx)
 		}
-		var line strings.Builder
-		for x := x0; x <= x1 && x < snap.Cols; x++ {
-			ch := snap.At(x, y).Ch
-			if ch == 0 {
-				ch = ' '
-			}
-			line.WriteRune(ch)
+		line.Reset()
+		for x := x0; x <= x1; x++ {
+			switch c := cells[x]; {
+			case c.Ch != 0:
+				line.WriteRune(c.Ch)
+			case c.Width != 0:
+				line.WriteByte(' ')
+			} // else: the spacer after a double-width character
 		}
-		out.WriteString(strings.TrimRight(line.String(), " "))
-		if y != by {
+		if n < bl && wraps {
+			out.Write(line.Bytes())
+			continue
+		}
+		out.Write(bytes.TrimRight(line.Bytes(), " "))
+		if n < bl {
 			out.WriteByte('\n')
 		}
 	}

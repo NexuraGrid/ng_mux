@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"time"
 
 	"github.com/MauricioJC3/ng_mux/internal/layout"
 	"github.com/MauricioJC3/ng_mux/internal/protocol"
@@ -42,6 +43,12 @@ type mouseState struct {
 	sel        layout.PaneID
 	selX, selY int
 	selActive  bool
+
+	// clicks counts presses in a row on cell selX/selY of clickPane, the last
+	// one at clickAt, to tell double and triple clicks.
+	clicks    int
+	clickPane layout.PaneID
+	clickAt   time.Time
 
 	// copied is the text the last release copied, handed back by mouseAs.
 	copied string
@@ -110,7 +117,7 @@ func (s *session) routeMouse(ms *mouseState, kind string, x, y, button int) (p *
 
 	switch kind {
 	case protocol.MouseWheelUp, protocol.MouseWheelDown:
-		return s.routeWheel(w, rects, cols, content, kind, x, y)
+		return s.routeWheel(ms, w, rects, cols, content, kind, x, y)
 	case protocol.MousePress:
 		return s.routePress(ms, w, rects, cols, content, x, y, button)
 	case protocol.MouseDrag:
@@ -127,7 +134,7 @@ func (s *session) routeMouse(ms *mouseState, kind string, x, y, button int) (p *
 // when it did not (xterm's alternateScroll behaviour), or scrolling
 // copy-mode — entering it on wheel-up if needed — otherwise. It always moves
 // focus to the resolved pane, matching tmux.
-func (s *session) routeWheel(w *window, rects map[layout.PaneID]layout.Rect, cols, content int, kind string, x, y int) (*pane, []byte, bool) {
+func (s *session) routeWheel(ms *mouseState, w *window, rects map[layout.PaneID]layout.Rect, cols, content int, kind string, x, y int) (*pane, []byte, bool) {
 	p, rect := w.paneAndRect(rects, cols, content, x, y)
 	if p == nil {
 		return nil, nil, false
@@ -155,21 +162,16 @@ func (s *session) routeWheel(w *window, rects map[layout.PaneID]layout.Rect, col
 	switch kind {
 	case protocol.MouseWheelUp:
 		if p.copy == nil {
-			w.enterCopy(cols, content)
-			p = w.panes[w.active]
-		}
-		if p != nil && p.copy != nil {
-			p.syncCopy()
-			p.copy.offset += wheelStep
-			if max := p.vt.HistoryLen(); p.copy.offset > max {
-				p.copy.offset = max
+			if p.vt.HistoryLen() == 0 {
+				return nil, nil, true // nothing above: do not pause the screen for it
 			}
+			w.enterCopyPane(p.id, cols, content, true)
 		}
+		p.copy.scroll(wheelStep)
 	case protocol.MouseWheelDown:
 		if p.copy != nil {
-			p.syncCopy()
-			p.copy.offset -= wheelStep
-			if p.copy.offset <= 0 {
+			p.copy.scroll(-wheelStep)
+			if p.copy.offset == 0 && !(ms.selActive && ms.sel == p.id) {
 				p.copy = nil // scrolled back to the live screen: leave copy-mode
 			}
 		}
@@ -198,87 +200,39 @@ func (s *session) routePress(ms *mouseState, w *window, rects map[layout.PaneID]
 		}
 		return nil, nil, false
 	}
-	focusChanged := id != w.active
+	repaint := id != w.active
 	w.active = id
+	if w.dropSelections(id) {
+		repaint = true
+	}
 
 	p := w.panes[id]
 	if p == nil {
-		return nil, nil, focusChanged
+		return nil, nil, repaint
 	}
-	if p.copy == nil {
+	left := button&mouseButtonMask == 0
+	// Alt with the left button selects text even over an app that uses the
+	// mouse itself (nvim, micro, htop): the way to copy out of those.
+	force := left && button&mouseAlt != 0
+	if p.copy == nil && !force {
 		if modes := p.vt.InputModes(); forwardKindAllowed(modes, protocol.MousePress) {
 			lx, ly := localCoords(w.rectOf(rects, cols, content, id), x, y)
 			if data, ok := encodeMouseReport(modes.MouseSGR, button, lx, ly, false); ok {
 				ms.fwd = id
-				return p, data, focusChanged
+				return p, data, repaint
 			}
 		}
 	}
 	// A left press on a pane whose app is not tracking the mouse (or one
 	// already in copy-mode) may become a drag selection. Nothing happens
 	// until the pointer moves, so a plain click only focuses.
-	if button == 0 && (p.copy != nil || !wantsMouseTracking(p.vt.InputModes())) {
-		ms.sel = id
-		ms.selX, ms.selY = localCoords(w.rectOf(rects, cols, content, id), x, y)
-	}
-	return nil, nil, focusChanged
-}
-
-// dragSelect extends a drag selection to (x,y), clamped to the rectangle of
-// the pane the press landed on so it never picks up a neighbour's cells. The
-// first move off the pressed cell shows the selection by putting that pane in
-// copy-mode (if it was not already) anchored at the pressed cell.
-func (s *session) dragSelect(ms *mouseState, w *window, rects map[layout.PaneID]layout.Rect, cols, content, x, y int) (*pane, []byte, bool) {
-	p := w.panes[ms.sel]
-	if p == nil {
-		ms.sel, ms.selActive = 0, false
-		return nil, nil, false
-	}
-	lx, ly := localCoords(w.rectOf(rects, cols, content, ms.sel), x, y)
-	if !ms.selActive {
-		if lx == ms.selX && ly == ms.selY {
-			return nil, nil, false
+	if left && (force || p.copy != nil || !wantsMouseTracking(p.vt.InputModes())) {
+		lx, ly := localCoords(w.rectOf(rects, cols, content, id), x, y)
+		if s.startSelect(ms, w, p, cols, content, lx, ly) {
+			repaint = true
 		}
-		w.enterCopyPane(ms.sel, cols, content) // no-op if already in copy-mode
-		if p.copy == nil {
-			ms.sel = 0
-			return nil, nil, false
-		}
-		p.syncCopy()
-		p.copy.setAnchor(min(ms.selX, p.copy.cols-1), min(ms.selY, p.copy.rows-1))
-		ms.selActive = true
 	}
-	if p.copy == nil { // left copy-mode some other way (a key) mid-drag
-		ms.sel, ms.selActive = 0, false
-		return nil, nil, true
-	}
-	p.syncCopy()
-	p.copy.cx, p.copy.cy = min(lx, p.copy.cols-1), min(ly, p.copy.rows-1)
-	return nil, nil, true
-}
-
-// finishSelect ends a drag selection on release: the selected text goes to
-// the paste buffer and to ms.copied (for the client's clipboard), and the
-// pane leaves copy-mode, as a copy-mode yank does. A press that never moved
-// was a click and copies nothing. Caller holds mu.
-func (s *session) finishSelect(ms *mouseState, w *window) bool {
-	id, active := ms.sel, ms.selActive
-	ms.sel, ms.selActive = 0, false
-	if !active {
-		return false
-	}
-	p := w.panes[id]
-	if p == nil || p.copy == nil {
-		return true
-	}
-	p.syncCopy()
-	text := p.copy.selectedText(p.vt)
-	p.copy = nil
-	if text != "" {
-		s.pasteBuf = text
-		ms.copied = text
-	}
-	return true
+	return nil, nil, repaint
 }
 
 // routeDrag continues a border-resize drag, or forwards pointer motion to the

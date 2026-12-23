@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -370,9 +371,12 @@ func (s *Server) serveClient(pc *protocol.Conn, attach protocol.Message) {
 		case protocol.TypeExec:
 			out, err := s.execCommand(cl, msg.Name)
 			if err != nil {
-				cl.send(protocol.Message{Type: protocol.TypeExecReply, Name: "error: " + err.Error()})
-			} else if out != "" {
-				cl.send(protocol.Message{Type: protocol.TypeExecReply, Name: out})
+				out = "error: " + err.Error()
+			}
+			// On the status bar, not as a reply for the client to print: that
+			// landed on top of the bar and the next repaint erased it unread.
+			if sess := s.sessionByName(cl.session()); sess != nil && out != "" {
+				sess.notify(strings.ReplaceAll(strings.TrimSpace(out), "\n", " | "))
 			}
 		case protocol.TypeCommand:
 			// Legacy fixed-command path. CmdDetach still gets an immediate

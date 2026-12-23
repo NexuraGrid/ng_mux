@@ -38,7 +38,7 @@ func pasteBuffer(s *session) string {
 
 // A plain drag in a shell pane selects text inside that pane only: dragging
 // past the divider into the neighbour is clamped to the pane's edge. The
-// release copies the selection and leaves no mode behind.
+// release copies the selection, which stays highlighted until the next click.
 func TestDragSelectsOnlyThePaneItStartedIn(t *testing.T) {
 	srv, ff, sess := setupSession(t)
 	left, _ := splitLeftRight(t, srv, ff, sess)
@@ -62,8 +62,12 @@ func TestDragSelectsOnlyThePaneItStartedIn(t *testing.T) {
 	if got := pasteBuffer(sess); got != want {
 		t.Fatalf("paste buffer = %q, want %q", got, want)
 	}
+	if !paneCopyActive(sess, left) {
+		t.Fatal("the selection should stay highlighted after the release")
+	}
+	sess.mouseAs(&ms, protocol.MousePress, lr.X, lr.Y+5, 0)
 	if paneCopyActive(sess, left) {
-		t.Fatal("the release should leave the selection mode")
+		t.Fatal("a click should drop the selection and go back to the live screen")
 	}
 }
 
@@ -132,11 +136,12 @@ func TestDragSendsClipboardToClient(t *testing.T) {
 // (the cursor pushing past the top edge), instead of staying at the same
 // screen row.
 func TestCopySelectionAnchorSurvivesScrolling(t *testing.T) {
-	cs := newCopyState(10, 5)
-	cs.seen = 100
+	scr := newFakeScreen(10, 5)
+	scr.setHistoryLen(50)
+	cs := newCopyState(scr.Freeze(), 10, 5)
 	cs.cx, cs.cy = 3, 0
-	cs.key([]byte(" "), 50)      // anchor at the top row
-	cs.key([]byte("\x1b[A"), 50) // cursor up past the top: the view scrolls one line
+	cs.key([]byte(" "))      // anchor at the top row
+	cs.key([]byte("\x1b[A")) // cursor up past the top: the view scrolls one line
 	if cs.offset != 1 {
 		t.Fatalf("offset = %d, want 1", cs.offset)
 	}
@@ -147,7 +152,7 @@ func TestCopySelectionAnchorSurvivesScrolling(t *testing.T) {
 }
 
 // A release that lands on the status row (or past the session's edge) still
-// finishes the selection instead of leaving the pane stuck in copy-mode.
+// finishes the selection.
 func TestDragReleasedOnStatusRowStillCopies(t *testing.T) {
 	_, ff, sess := setupSession(t)
 	id := activePane(sess)
@@ -162,7 +167,8 @@ func TestDragReleasedOnStatusRowStillCopies(t *testing.T) {
 	if yank != "qqq" {
 		t.Fatalf("yank = %q, want %q", yank, "qqq")
 	}
+	sess.input([]byte("x"))
 	if paneCopyActive(sess, id) {
-		t.Fatal("pane left in copy-mode")
+		t.Fatal("typing should go back to the live screen")
 	}
 }

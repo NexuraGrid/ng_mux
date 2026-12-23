@@ -120,31 +120,6 @@ func TestAltScreenWritesDoNotCaptureHistory(t *testing.T) {
 	}
 }
 
-func TestScrolledTotalCountsPushedLines(t *testing.T) {
-	term := New(20, 4, nil)
-	term.SetHistoryLimit(3) // small cap: eviction starts well before writes stop
-	for i := 0; i < 20; i++ {
-		term.Write([]byte("z" + itoa(i) + "\r\n"))
-	}
-	if got := term.ScrolledTotal(); got != 17 {
-		t.Fatalf("ScrolledTotal() = %d, want 17 (20 lines - (4 rows - 1)), independent of the 3-line cap", got)
-	}
-	if got := term.HistoryLen(); got != 3 {
-		t.Fatalf("HistoryLen() = %d, want 3 (capped)", got)
-	}
-}
-
-func TestScrolledTotalZeroWhenCaptureDisabled(t *testing.T) {
-	term := New(20, 4, nil)
-	term.SetHistoryLimit(0)
-	for i := 0; i < 20; i++ {
-		term.Write([]byte("z" + itoa(i) + "\r\n"))
-	}
-	if got := term.ScrolledTotal(); got != 0 {
-		t.Fatalf("ScrolledTotal() = %d, want 0 while capture is disabled", got)
-	}
-}
-
 func TestWideGlyphWidthSurvivesInHistory(t *testing.T) {
 	term := New(10, 2, nil) // 2 rows: the very next linefeed at the bottom scrolls
 	term.SetHistoryLimit(10)

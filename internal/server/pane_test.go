@@ -235,7 +235,7 @@ func TestPaneResizePropagatesToPtyAndScreen(t *testing.T) {
 func TestPaneResizeClampsCopyCursor(t *testing.T) {
 	pt := newFakePty(80, 24)
 	sc := newFakeScreen(80, 24)
-	p := &pane{id: 1, pt: pt, vt: sc, copy: newCopyState(80, 24)}
+	p := &pane{id: 1, pt: pt, vt: sc, copy: newCopyState(sc.Freeze(), 80, 24)}
 	p.copy.cy = 23
 
 	p.resize(80, 10)

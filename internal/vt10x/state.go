@@ -17,7 +17,7 @@ const (
 	attrGfx
 	attrItalic
 	attrBlink
-	attrWrap
+	AttrWrap
 )
 
 // Further SGR attributes, above the wide-glyph bits (Mode is an int16).

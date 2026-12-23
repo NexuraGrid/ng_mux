@@ -56,17 +56,13 @@ func (s *blockingScreen) SnapshotInto(dst *vterm.Snapshot) {
 	dst.Cells = make([]vterm.Cell, s.cols*s.rows)
 }
 
-func (s *blockingScreen) ScrollbackView(offset, rows int) vterm.Snapshot {
-	if rows < 1 {
-		rows = 1
-	}
-	return vterm.Snapshot{Cols: s.cols, Rows: rows, Cells: make([]vterm.Cell, s.cols*rows)}
+func (s *blockingScreen) Freeze() *vterm.Frozen {
+	return vterm.NewFrozen(nil, vterm.Snapshot{Cols: s.cols, Rows: s.rows, Cells: make([]vterm.Cell, s.cols*s.rows)})
 }
 
 func (s *blockingScreen) HistoryLen() int              { return 0 }
 func (s *blockingScreen) SetHistoryLimit(n int)        {}
 func (s *blockingScreen) Dirty() bool                  { return s.dirty.Load() }
-func (s *blockingScreen) ScrolledTotal() uint64        { return 0 }
 func (s *blockingScreen) InputModes() vterm.InputModes { return vterm.InputModes{} }
 func (s *blockingScreen) TakeClipboard() string        { return "" }
 

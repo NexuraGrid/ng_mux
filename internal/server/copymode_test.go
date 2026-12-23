@@ -5,198 +5,321 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MauricioJC3/ng_mux/internal/layout"
 	"github.com/MauricioJC3/ng_mux/internal/protocol"
 	"github.com/MauricioJC3/ng_mux/internal/vterm"
 )
 
-// --- copyState.sync: the anchoring arithmetic itself ---
+func copyStateOf(vt *vterm.Term, cols, rows int) *copyState {
+	return newCopyState(vt.Freeze(), cols, rows)
+}
 
-func TestCopyStateSyncKeepsOffsetAnchored(t *testing.T) {
-	tests := []struct {
-		name        string
-		startOffset int
-		seen        uint64
-		pushedTotal uint64 // ScrolledTotal() as of this sync call
-		histLen     int
-		wantOffset  int
-	}{
-		{
-			name:        "scrolled into history, more output arrives: offset tracks by the same delta",
-			startOffset: 10, seen: 100, pushedTotal: 105, histLen: 200,
-			wantOffset: 15,
-		},
-		{
-			name:        "offset zero freezes the view instead of tracking live output",
-			startOffset: 0, seen: 100, pushedTotal: 107, histLen: 200,
-			wantOffset: 7,
-		},
-		{
-			name:        "clamps at HistoryLen when the ring evicts lines being viewed",
-			startOffset: 45, seen: 100, pushedTotal: 120, histLen: 50,
-			wantOffset: 50,
-		},
-		{
-			name:        "no lines pushed: no-op",
-			startOffset: 12, seen: 100, pushedTotal: 100, histLen: 200,
-			wantOffset: 12,
-		},
+// wheelUp scrolls the active pane back n notches with the mouse.
+func wheelUp(sess *session, n int) {
+	r := activeRect(sess)
+	for i := 0; i < n; i++ {
+		sess.mouse(protocol.MouseWheelUp, r.X, r.Y, 0)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cs := newCopyState(80, 24)
-			cs.seen = tt.seen
-			cs.offset = tt.startOffset
+}
 
-			cs.sync(tt.pushedTotal, tt.histLen)
+func TestWheelDownToBottomExitsCopyMode(t *testing.T) {
+	_, ff, sess := setupSession(t)
+	id := activePane(sess)
+	ff.byID(id).scr.setHistoryLen(20)
+	rect := activeRect(sess)
 
-			if cs.offset != tt.wantOffset {
-				t.Fatalf("offset = %d, want %d", cs.offset, tt.wantOffset)
+	wheelUp(sess, 2)
+	sess.mouse(protocol.MouseWheelDown, rect.X, rect.Y, 0)
+	if !paneCopyActive(sess, id) {
+		t.Fatal("one notch above the bottom should still be scrolled back")
+	}
+	sess.mouse(protocol.MouseWheelDown, rect.X, rect.Y, 0)
+	if paneCopyActive(sess, id) {
+		t.Fatal("should have gone live once scrolled to the bottom")
+	}
+}
+
+// With nothing above the screen a wheel-up must not pause it.
+func TestWheelUpWithoutHistoryStaysLive(t *testing.T) {
+	_, _, sess := setupSession(t)
+	wheelUp(sess, 1)
+	if paneCopyActive(sess, activePane(sess)) {
+		t.Fatal("wheel-up with no scrollback paused the pane")
+	}
+}
+
+// Keys typed after scrolling back with the wheel reach the child and return to
+// the live screen, whole, instead of vanishing into copy-mode.
+func TestTypingWhileScrolledBackReachesTheChild(t *testing.T) {
+	for _, in := range []string{"ls -g\r", "\r", "\x1b[A", " ", "\x03", "\x1b[200~a q b\x1b[201~"} {
+		t.Run(fmt.Sprintf("%q", in), func(t *testing.T) {
+			_, ff, sess := setupSession(t)
+			id := activePane(sess)
+			ff.byID(id).scr.setHistoryLen(20)
+			wheelUp(sess, 1)
+
+			sess.input([]byte(in))
+			if paneCopyActive(sess, id) {
+				t.Fatal("still scrolled back after typing")
 			}
-			if cs.seen != tt.pushedTotal {
-				t.Fatalf("seen = %d, want %d (sync must record the new baseline)", cs.seen, tt.pushedTotal)
+			want := strings.NewReplacer("\x1b[200~", "", "\x1b[201~", "").Replace(in)
+			if got := ff.byID(id).pt.sentToChild(); got != want {
+				t.Fatalf("child got %q, want %q", got, want)
 			}
 		})
 	}
 }
 
-func TestCopyStateSyncIsIdempotentBetweenPushes(t *testing.T) {
-	cs := newCopyState(80, 24)
-	cs.seen = 100
-	cs.offset = 5
-
-	cs.sync(110, 200) // one push of 10
-	if cs.offset != 15 {
-		t.Fatalf("offset after first sync = %d, want 15", cs.offset)
-	}
-	cs.sync(110, 200) // called again with nothing new: must not double-count
-	if cs.offset != 15 {
-		t.Fatalf("offset after redundant sync = %d, want 15 (unchanged)", cs.offset)
-	}
-}
-
-// --- integration: wheel-down to the bottom still exits copy-mode after sync ---
-
-func TestWheelDownToBottomExitsCopyModeAfterAnchoring(t *testing.T) {
+// Esc, q and the page keys act on the scrolled-back view and never leak.
+func TestScrollKeysWhileScrolledBack(t *testing.T) {
 	_, ff, sess := setupSession(t)
 	id := activePane(sess)
-	scr := ff.byID(id).scr
-	scr.setHistoryLen(20)
-	rect := activeRect(sess)
-
-	sess.mouse(protocol.MouseWheelUp, rect.X, rect.Y, 0) // enter copy-mode, offset -> wheelStep (3)
-	if !paneCopyActive(sess, id) {
-		t.Fatal("wheel-up should have entered copy-mode")
+	ff.byID(id).scr.setHistoryLen(200)
+	for _, exit := range []string{"\x1b", "q"} {
+		wheelUp(sess, 1)
+		sess.input([]byte("\x1b[5~"))
+		if !paneCopyActive(sess, id) {
+			t.Fatal("PageUp left the scrolled-back view")
+		}
+		sess.input([]byte(exit))
+		if paneCopyActive(sess, id) {
+			t.Fatalf("%q did not go back to the live screen", exit)
+		}
 	}
-
-	// Output keeps arriving while the user is scrolled back.
-	scr.setScrolledTotal(2)
-	scr.setHistoryLen(22)
-
-	// First wheel-down: sync adds the 2 pending lines (offset 3 -> 5), then
-	// wheelStep (3) is subtracted, landing at 2 (still above the bottom).
-	sess.mouse(protocol.MouseWheelDown, rect.X, rect.Y, 0)
-	if !paneCopyActive(sess, id) {
-		t.Fatal("should still be in copy-mode: offset should be 2, not yet at the bottom")
-	}
-
-	// Second wheel-down: no new lines since the last sync, so offset just
-	// drops by wheelStep (2 -> -1) and exits.
-	sess.mouse(protocol.MouseWheelDown, rect.X, rect.Y, 0)
-	if paneCopyActive(sess, id) {
-		t.Fatal("should have exited copy-mode once scrolled to the bottom")
+	if got := ff.byID(id).pt.sentToChild(); got != "" {
+		t.Fatalf("child got %q, want nothing", got)
 	}
 }
 
-// --- selection stays on the same text across a sync, against a real emulator ---
+// Ctrl-C with a selection copies; it must not interrupt the worker. Once the
+// selection is gone it is an ordinary Ctrl-C again.
+func TestCtrlCWithSelectionCopiesInsteadOfInterrupting(t *testing.T) {
+	_, ff, sess := setupSession(t)
+	id := activePane(sess)
+	ff.byID(id).scr.fillCh = 'x'
+	r := activeRect(sess)
+	var ms mouseState
+	sess.mouseAs(&ms, protocol.MousePress, r.X, r.Y, 0)
+	sess.mouseAs(&ms, protocol.MouseDrag, r.X+3, r.Y, 0)
+	sess.mouseAs(&ms, protocol.MouseRelease, r.X+3, r.Y, 0)
 
-func snapRow(s vterm.Snapshot, y int) string {
+	if _, yank := sess.input([]byte{3}); yank != "xxxx" {
+		t.Fatalf("Ctrl-C copied %q, want xxxx", yank)
+	}
+	if got := ff.byID(id).pt.sentToChild(); got != "" {
+		t.Fatalf("Ctrl-C reached the child: %q", got)
+	}
+	sess.input([]byte{3})
+	if got := ff.byID(id).pt.sentToChild(); got != "\x03" {
+		t.Fatalf("second Ctrl-C: child got %q, want ^C", got)
+	}
+}
+
+// In the copy-mode command's mode, a batch of keys is applied one by one and
+// what follows the key that ends it goes to the child.
+func TestCopyModeAppliesBatchedKeys(t *testing.T) {
+	srv, ff, sess := setupSession(t)
+	id := activePane(sess)
+	ff.byID(id).scr.fillCh = 'x'
+	exec(t, srv, "copy-mode")
+	_, yank := sess.input([]byte(" \x1b[C\x1b[Cyls"))
+	if yank != "xxx" {
+		t.Fatalf("yank = %q, want xxx", yank)
+	}
+	if got := ff.byID(id).pt.sentToChild(); got != "ls" {
+		t.Fatalf("child got %q, want ls", got)
+	}
+}
+
+// realPaneSession is a session whose one pane has the real emulator.
+func realPaneSession(t *testing.T, history int) (*session, *vterm.Term) {
+	t.Helper()
+	ff := &fakeFleet{}
+	var vt *vterm.Term
+	srv, _ := newTestServerWith(t, func(o *sessionOpts) {
+		o.newPane = func(id layout.PaneID, cols, rows int, shell []string, hist int) (*pane, error) {
+			p, err := ff.factory()(id, cols, rows, shell, hist)
+			vt = vterm.New(cols, rows, nil)
+			vt.SetHistoryLimit(history)
+			p.vt = vt
+			return p, err
+		}
+	})
+	sess, err := srv.getOrCreateSession("0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sess, vt
+}
+
+func frameText(sess *session, rows int) string {
+	f := sess.frame()
 	var b strings.Builder
-	for x := 0; x < s.Cols; x++ {
-		b.WriteRune(s.At(x, y).Ch)
+	for y := 0; y < rows; y++ {
+		for x := 0; x < f.Cols; x++ {
+			if c := f.Cells[y*f.Cols+x].Ch; c != 0 {
+				b.WriteRune(c)
+			}
+		}
+		b.WriteByte('\n')
 	}
-	return strings.TrimRight(b.String(), " ")
+	return b.String()
 }
 
-// TestAnchoredCopyModeKeepsSelectionOnSameText drives a real vterm.Term (not a
-// fake) through pane.syncCopy to prove the anchoring mechanism keeps a
-// scrolled-back view (and so a selection built from it) pointed at the same
-// absolute lines while more output is written, rather than sliding as offset
-// drifts relative to a growing live bottom.
-func TestAnchoredCopyModeKeepsSelectionOnSameText(t *testing.T) {
-	vt := vterm.New(20, 4, nil)
-	vt.SetHistoryLimit(100)
-	for i := 1; i <= 10; i++ {
-		vt.Write([]byte(fmt.Sprintf("line%02d\r\n", i)))
+// Reading logs while a worker floods the pane: what is on screen stays put even
+// after the worker printed many times the history limit, and it costs no
+// repaints.
+func TestScrolledViewSteadyWhileWorkerFloods(t *testing.T) {
+	sess, vt := realPaneSession(t, 50)
+	for i := 0; i < 200; i++ {
+		fmt.Fprintf(vt, "before %d\r\n", i)
+	}
+	wheelUp(sess, 5)
+	before := frameText(sess, 20)
+	if !strings.Contains(before, "before 170") {
+		t.Fatalf("setup: not showing the scrollback:\n%s", before)
 	}
 
-	p := &pane{vt: vt}
-	p.copy = newCopyState(20, 4)
-	p.copy.seen = vt.ScrolledTotal()
-	p.copy.offset = vt.HistoryLen() // scrolled all the way back
-	p.copy.cy = 0
-
-	before := vt.ScrollbackView(p.copy.offset, p.copy.rows)
-	rowBefore := snapRow(before, p.copy.cy)
-	if rowBefore == "" {
-		t.Fatal("setup produced an empty row; test is not exercising real content")
+	for i := 0; i < 5000; i++ {
+		fmt.Fprintf(vt, "flood %d\r\n", i)
+	}
+	if sess.dirty() {
+		t.Error("output behind a scrolled-back view asks for repaints")
+	}
+	if after := frameText(sess, 20); after != before {
+		t.Fatalf("the view moved while reading:\n%s\nbefore:\n%s", after, before)
 	}
 
-	// A worker keeps printing while the user is looking at history.
-	for i := 11; i <= 13; i++ {
-		vt.Write([]byte(fmt.Sprintf("line%02d\r\n", i)))
-	}
-
-	p.syncCopy()
-
-	after := vt.ScrollbackView(p.copy.offset, p.copy.rows)
-	rowAfter := snapRow(after, p.copy.cy)
-
-	if rowBefore != rowAfter {
-		t.Fatalf("row at cursor drifted from %q to %q after output arrived; anchoring failed", rowBefore, rowAfter)
+	sess.input([]byte("q"))
+	if got := frameText(sess, 23); !strings.Contains(got, "flood 4999") {
+		t.Fatalf("leaving did not show the live screen:\n%s", got)
 	}
 }
 
-// TestSelectedTextWithoutScrollback covers a fresh (or just-cleared) pane: no
-// history yet, and a selection above the bottom row. Reading it must not
-// depend on there being enough scrollback to hold the rows below it.
 func TestSelectedTextWithoutScrollback(t *testing.T) {
 	vt := vterm.New(20, 6, nil)
-	vt.SetHistoryLimit(100)
 	vt.Write([]byte("hello\r\nworld\r\n"))
-	if vt.HistoryLen() != 0 {
-		t.Fatalf("setup pushed %d lines into history; want none", vt.HistoryLen())
-	}
-
-	c := newCopyState(20, 6)
-	c.seen = vt.ScrolledTotal()
+	c := copyStateOf(vt, 20, 6)
 	c.setAnchor(0, 0)
 	c.cx, c.cy = 4, 1
-
-	if got, want := c.selectedText(vt), "hello\nworld"; got != want {
+	if got, want := c.selectedText(), "hello\nworld"; got != want {
 		t.Fatalf("selectedText = %q, want %q", got, want)
 	}
 }
 
-// TestSelectedTextWithShortScrollback is the same with less history than the
-// rows between the selection and the bottom of the screen.
 func TestSelectedTextWithShortScrollback(t *testing.T) {
 	vt := vterm.New(20, 6, nil)
-	vt.SetHistoryLimit(100)
 	for i := 1; i <= 7; i++ {
-		vt.Write([]byte(fmt.Sprintf("line%02d\r\n", i)))
+		fmt.Fprintf(vt, "line%02d\r\n", i)
 	}
-	// 8 rows written on a 6-row screen (7 lines plus the empty last row):
-	// two in history, line03..line07 and the cursor row on screen.
-	if vt.HistoryLen() != 2 {
-		t.Fatalf("history = %d, want 2", vt.HistoryLen())
-	}
-
-	c := newCopyState(20, 6)
-	c.seen = vt.ScrolledTotal()
+	c := copyStateOf(vt, 20, 6)
 	c.setAnchor(0, 0)
 	c.cx, c.cy = 5, 0
-
-	if got, want := c.selectedText(vt), "line03"; got != want {
+	if got, want := c.selectedText(), "line03"; got != want {
 		t.Fatalf("selectedText = %q, want %q", got, want)
+	}
+}
+
+// A long line the terminal wrapped is copied as the one line it is, on screen
+// and in the scrollback; wide characters bring no extra spaces.
+func TestSelectedTextJoinsWrappedLines(t *testing.T) {
+	const url = "https://example.com/a/very/long/path?x=1"
+	for _, after := range []string{"", strings.Repeat("\r\n", 12)} {
+		vt := vterm.New(16, 6, nil)
+		vt.Write([]byte(url + "\r\n日本 ok\r\n" + after))
+		c := copyStateOf(vt, 16, 6)
+		c.offset = c.maxOffset()
+		c.setAnchor(0, 0)
+		c.cx, c.cy = 15, 3
+		if got, want := c.selectedText(), url+"\n日本 ok"; got != want {
+			t.Fatalf("selectedText = %q, want %q", got, want)
+		}
+	}
+}
+
+func TestDoubleClickCopiesWordTripleClickLine(t *testing.T) {
+	sess, vt := realPaneSession(t, 50)
+	vt.Write([]byte(`open "/var/log/app-1.log" now`))
+	var ms mouseState
+	click := func(x int) string {
+		sess.mouseAs(&ms, protocol.MousePress, x, 0, 0)
+		_, y := sess.mouseAs(&ms, protocol.MouseRelease, x, 0, 0)
+		return y
+	}
+	if got := click(10); got != "" {
+		t.Fatalf("single click copied %q", got)
+	}
+	if got := click(10); got != "/var/log/app-1.log" {
+		t.Fatalf("double click copied %q", got)
+	}
+	if got := click(10); got != `open "/var/log/app-1.log" now` {
+		t.Fatalf("triple click copied %q", got)
+	}
+	click(2)
+	ms.clickAt = ms.clickAt.Add(-doubleClickTime * 2)
+	if got := click(2); got != "" {
+		t.Fatalf("two slow clicks copied %q", got)
+	}
+}
+
+// Alt+drag selects over an app that takes the mouse, and none of the gesture
+// reaches the app.
+func TestAltDragSelectsOverMouseApp(t *testing.T) {
+	_, ff, sess := setupSession(t)
+	id := activePane(sess)
+	ff.byID(id).scr.fillCh = 'v'
+	ff.byID(id).scr.setInputModes(vterm.InputModes{MouseMotion: true, MouseSGR: true, AltScreen: true})
+	r := activeRect(sess)
+	var ms mouseState
+	sess.mouseAs(&ms, protocol.MousePress, r.X, r.Y, mouseAlt)
+	sess.mouseAs(&ms, protocol.MouseDrag, r.X+4, r.Y, mouseAlt)
+	_, yank := sess.mouseAs(&ms, protocol.MouseRelease, r.X+4, r.Y, mouseAlt)
+	if yank != "vvvvv" {
+		t.Fatalf("yank = %q, want vvvvv", yank)
+	}
+	if got := ff.byID(id).pt.sentToChild(); got != "" {
+		t.Fatalf("the app got %q", got)
+	}
+}
+
+// Moving on to another pane releases a finished selection, so the first pane's
+// output does not stay paused.
+func TestClickOnAnotherPaneResumesTheSelectedOne(t *testing.T) {
+	srv, ff, sess := setupSession(t)
+	left, right := splitLeftRight(t, srv, ff, sess)
+	lr, rr := rectOfID(sess, left), rectOfID(sess, right)
+	var ms mouseState
+	sess.mouseAs(&ms, protocol.MousePress, lr.X, lr.Y, 0)
+	sess.mouseAs(&ms, protocol.MouseDrag, lr.X+3, lr.Y, 0)
+	sess.mouseAs(&ms, protocol.MouseRelease, lr.X+3, lr.Y, 0)
+	sess.mouseAs(&ms, protocol.MousePress, rr.X, rr.Y, 0)
+	if paneCopyActive(sess, left) {
+		t.Fatal("the first pane is still paused")
+	}
+}
+
+// Copies and failed commands are reported on the status bar, then wiped.
+func TestStatusMessageShowsAndExpires(t *testing.T) {
+	_, ff, sess := setupSession(t)
+	ff.byID(activePane(sess)).scr.fillCh = 'x'
+	r := activeRect(sess)
+	var ms mouseState
+	sess.mouseAs(&ms, protocol.MousePress, r.X, r.Y, 0)
+	sess.mouseAs(&ms, protocol.MouseDrag, r.X+3, r.Y, 0)
+	sess.mouseAs(&ms, protocol.MouseRelease, r.X+3, r.Y, 0)
+	if got := frameText(sess, 24); !strings.Contains(got, "copied 4 characters") {
+		t.Fatalf("no copy message on screen:\n%s", got)
+	}
+	sess.mu.Lock()
+	sess.messageUntil = sess.messageUntil.Add(-messageTime)
+	sess.mu.Unlock()
+	if !sess.dirty() {
+		t.Fatal("an expired message should ask for one repaint")
+	}
+	if got := frameText(sess, 24); strings.Contains(got, "copied") {
+		t.Fatal("the message is still on screen after it expired")
+	}
+	if sess.dirty() {
+		t.Fatal("still dirty after the message was wiped")
 	}
 }
