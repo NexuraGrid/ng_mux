@@ -23,6 +23,9 @@ import (
 // terminal and cheap: a frame with no changes produces zero bytes on the wire.
 const frameInterval = 30 * time.Millisecond
 
+// minFrameGap is the shortest time between two frames painted ahead of the tick.
+const minFrameGap = 8 * time.Millisecond
+
 // defaultSessionName is used when a client attaches without naming a session.
 const defaultSessionName = "0"
 
@@ -43,6 +46,7 @@ type Server struct {
 
 	quitOnce sync.Once
 	done     chan struct{}
+	wake     chan struct{} // asks broadcastLoop for a frame before the next tick
 
 	// lastMinute is the wall-clock minute the broadcaster last painted, so the
 	// status-bar clock still advances even when nothing else changed. -1 forces
@@ -60,7 +64,15 @@ func newServer(ep ipc.Endpoint, initCols, initRows int, logger *log.Logger, opts
 	// daemon logger, so a recovered panic anywhere is visible in the same
 	// place regardless of which pane or connection it came from.
 	opts.logf = logger.Printf
+	wake := make(chan struct{}, 1)
+	opts.wake = func() {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	}
 	return &Server{
+		wake:       wake,
 		ep:         ep,
 		log:        logger,
 		initCols:   initCols,
@@ -450,17 +462,26 @@ func (s *Server) sessionByName(name string) *session {
 // broadcastLoop repaints on every tick, but only for sessions that actually
 // changed: a session with no pane output and no pending needsRepaint is skipped
 // entirely, so an idle daemon does no rendering work. The status-bar clock is
-// kept live by repainting once when the wall-clock minute rolls over.
+// kept live by repainting once when the wall-clock minute rolls over. What a
+// user is waiting for (the echo of a key, a scroll) wakes it before the tick.
 func (s *Server) broadcastLoop() {
 	t := time.NewTicker(frameInterval)
 	defer t.Stop()
+	var last time.Time
 	for {
 		select {
 		case <-s.done:
 			return
 		case <-t.C:
-			s.tick()
+		case <-s.wake:
+			// Never faster than minFrameGap, which also gathers output that
+			// arrives in several pieces into one frame.
+			if d := minFrameGap - time.Since(last); d > 0 {
+				time.Sleep(d)
+			}
 		}
+		s.tick()
+		last = time.Now()
 	}
 }
 
@@ -557,6 +578,7 @@ func (s *Server) markDirty(sess *session) {
 	sess.mu.Lock()
 	sess.needsRepaint = true
 	sess.mu.Unlock()
+	s.opts.wake()
 }
 
 // resetAllClients forces every attached client's next frame to be a full

@@ -67,6 +67,7 @@ func (s *session) mouse(kind string, x, y, button int) bool {
 // selection copied (empty otherwise) for the caller to mirror to the
 // client's clipboard.
 func (s *session) mouseAs(ms *mouseState, kind string, x, y, button int) (repaint bool, yanked string) {
+	s.lastInput.Store(time.Now().UnixNano())
 	p, data, repaint := s.routeMouse(ms, kind, x, y, button)
 	if p != nil && len(data) > 0 {
 		p.write(data)

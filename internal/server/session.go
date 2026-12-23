@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -34,6 +35,9 @@ type sessionOpts struct {
 	// newPane builds a pane. Nil means the production factory (startPane);
 	// tests inject a fake so session/window logic runs without a real shell.
 	newPane paneFactory
+
+	// wake asks the server to paint now rather than at its next tick. Nil-safe.
+	wake func()
 
 	// logf reports unusual daemon-side conditions (a recovered emulator
 	// panic, a goroutine that had to be saved by recoverAndLog) without
@@ -67,6 +71,11 @@ type session struct {
 	// display widths, kept so a steady repaint does not regrow them.
 	tabScratch []string
 	tabWidths  []int
+
+	// lastInput is when (Unix nanoseconds) a user last typed here. Output soon
+	// after is most likely its echo, and is painted without waiting for the
+	// next tick (see paneOutput).
+	lastInput atomic.Int64
 
 	// mouseDefault is the pointer state used by mouse(), the client-less
 	// entry point. Attached clients keep their own (see mouseState).
@@ -125,11 +134,30 @@ func newSession(name string, cols, rows int, opts sessionOpts, onEmpty func(stri
 		paneExit: make(chan *pane, 32),
 		dead:     make(chan struct{}),
 	}
+	newPane := s.opts.newPane
+	s.opts.newPane = func(id layout.PaneID, cols, rows int, shell []string, histLimit int) (*pane, error) {
+		p, err := newPane(id, cols, rows, shell, histLimit)
+		if p != nil {
+			p.onOutput = s.paneOutput
+		}
+		return p, err
+	}
 	if _, err := s.spawnWindow(cols, s.contentRows()); err != nil {
 		return nil, err
 	}
 	go s.reap()
 	return s, nil
+}
+
+// echoWindow is how long after a keystroke output still counts as the answer to
+// it.
+const echoWindow = 150 * time.Millisecond
+
+// paneOutput is called by a pane's pump after each piece of output.
+func (s *session) paneOutput() {
+	if s.opts.wake != nil && time.Now().UnixNano()-s.lastInput.Load() < int64(echoWindow) {
+		s.opts.wake()
+	}
 }
 
 // spawnWindow creates a window, starts its pane's output pump, appends it to
@@ -353,6 +381,7 @@ func (s *session) resize(cols, rows int) bool {
 // whole view). yanked is the text a copy-mode key just copied, for the caller
 // to mirror to the OS clipboard (empty otherwise).
 func (s *session) input(data []byte) (repaint bool, yanked string) {
+	s.lastInput.Store(time.Now().UnixNano())
 	p, inCopy, text, rest := s.routeInput(data)
 	if p != nil && len(rest) > 0 {
 		p.write(p.filterPaste(rest))

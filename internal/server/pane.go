@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"sync/atomic"
+	"time"
 
 	"github.com/MauricioJC3/ng_mux/internal/layout"
 	"github.com/MauricioJC3/ng_mux/internal/ptyx"
@@ -73,6 +74,10 @@ type pane struct {
 	// not tripped by a resize, so re-attaching does not light up every tab.
 	output atomic.Bool
 
+	// onOutput, when set, is called after each piece of output has been fed to
+	// the emulator. Set by the session before pump starts.
+	onOutput func()
+
 	// logf reports unusual daemon-side conditions tied to this pane (a
 	// recovered emulator panic, a pump goroutine that itself panicked) so
 	// they are visible without crashing anything to surface them. Set by the
@@ -126,17 +131,62 @@ const maxWriteChunk = 4096
 func (p *pane) pump(onExit func(*pane)) {
 	defer recoverAndLog(p.logf, fmt.Sprintf("pane %d pump", p.id))
 	buf := make([]byte, 32*1024)
+	var pace readPacer
 	for {
 		n, err := p.pt.Read(buf)
 		if n > 0 {
 			p.feed(buf[:n])
 			p.output.Store(true)
+			if p.onOutput != nil {
+				p.onOutput()
+			}
 		}
 		if err != nil {
 			break
 		}
+		if d := pace.after(n, time.Now()); d > 0 {
+			time.Sleep(d)
+		}
 	}
 	onExit(p)
+}
+
+// readPacer spots a child that floods its pty with small writes (a worker
+// logging line by line) and has pump pause briefly between reads, so many lines
+// are picked up at once instead of waking the daemon for each. Big reads, and
+// ordinary interactive output, are never delayed.
+type readPacer struct {
+	windowStart time.Time
+	small       int // small reads since windowStart
+}
+
+const (
+	smallRead    = 1024
+	paceWindow   = 20 * time.Millisecond
+	paceAfter    = 30 // small reads in one window that count as a flood
+	pacePause    = time.Millisecond
+	paceMinReads = 5 // small reads in one window that keep a flood going
+)
+
+// after records a read of n bytes at now and returns how long to wait before
+// the next one.
+func (r *readPacer) after(n int, now time.Time) time.Duration {
+	if now.Sub(r.windowStart) > paceWindow {
+		// While pausing, a flood shows as few reads per window: carry it over.
+		flood := r.small >= paceAfter
+		kept := r.small - paceAfter
+		r.windowStart, r.small = now, 0
+		if flood && kept >= paceMinReads {
+			r.small = paceAfter
+		}
+	}
+	if n >= smallRead {
+		return 0
+	}
+	if r.small++; r.small > paceAfter {
+		return pacePause
+	}
+	return 0
 }
 
 // feed writes data into the emulator in slices of at most maxWriteChunk bytes

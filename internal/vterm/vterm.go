@@ -577,8 +577,21 @@ func (t *Term) pushHistory(g []vt10x.Glyph) {
 	} else {
 		row = row[:n]
 	}
-	for i, gl := range g[:n] {
-		row[i] = toCell(gl)
+	// Neighbouring cells mostly share their style: convert it once per run.
+	var last vt10x.Glyph
+	var style Cell
+	for i := range row {
+		gl := &g[i]
+		if i == 0 || gl.Mode != last.Mode || gl.FG != last.FG || gl.BG != last.BG {
+			last = *gl
+			style = toCell(last)
+		}
+		row[i] = style
+		if style.Width != 0 {
+			if row[i].Ch = gl.Char; gl.Char == 0 {
+				row[i].Ch = ' '
+			}
+		}
 	}
 	t.histBuf[slot] = row
 }
