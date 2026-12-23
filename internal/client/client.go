@@ -7,6 +7,7 @@ package client
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strconv"
@@ -187,6 +188,8 @@ const DefaultPrefix = config.DefaultPrefix
 type keymap struct {
 	prefix byte
 	binds  map[string]string // single-rune key -> command name
+
+	confirmKill bool // ask before a default key closes a pane or window
 }
 
 // enterAlt / exitAlt switch the host terminal to its alternate screen so the
@@ -200,10 +203,26 @@ const (
 // Attach connects to the daemon at ep, attaches to the named session (empty
 // means the server's default), and runs until the session detaches, the server
 // exits, or stdin closes.
+//
+// It says why it ended on the restored screen. Losing the server without a
+// goodbye is ErrLostServer.
 func Attach(ep ipc.Endpoint, session string, in, out *os.File) error {
+	reason, err := attach(ep, session, in, out)
+	if err == nil && reason != "" {
+		_, _ = io.WriteString(out, "[ngmux] "+reason+"\r\n")
+	}
+	return err
+}
+
+// ErrLostServer means the connection to the daemon ended without it saying so.
+var ErrLostServer = errors.New("lost the connection to the ngmux server: it crashed or was killed")
+
+// attach is Attach up to the point where the terminal is restored. reason is
+// what the server gave for ending the session.
+func attach(ep ipc.Endpoint, session string, in, out *os.File) (reason string, err error) {
 	conn, err := ipc.Dial(ep)
 	if err != nil {
-		return err
+		return "", err
 	}
 	pc := protocol.NewConn(conn)
 
@@ -217,18 +236,18 @@ func Attach(ep ipc.Endpoint, session string, in, out *os.File) error {
 		Cols: size.Cols,
 		Rows: size.Rows,
 	}); err != nil {
-		return err
+		return "", err
 	}
 
 	cfg, _ := config.Load()
-	km := keymap{prefix: cfg.Prefix, binds: cfg.Binds}
+	km := keymap{prefix: cfg.Prefix, binds: cfg.Binds, confirmKill: cfg.ConfirmKill}
 	if km.prefix == 0 {
 		km.prefix = DefaultPrefix
 	}
 
 	sess, err := termio.Enter(in, out)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer sess.Restore()
 
@@ -263,19 +282,27 @@ func Attach(ep ipc.Endpoint, session string, in, out *os.File) error {
 	go func() { inputErr <- forwardInput(ir, w, out, pc, km, &pal, escapeDelay, &overlay) }()
 
 	// Main goroutine: server -> stdout, until Bye or disconnect.
-	readErr := readFrames(pc, w, &overlay)
+	clip := newClipSink()
+	go clip.run(stopResize)
+	reason, readErr := readFrames(pc, w, &overlay, clip.offer)
 
 	select {
 	case <-inputErr:
 	default:
 	}
-	if errors.Is(readErr, errDetached) || errors.Is(readErr, io.EOF) {
-		return nil
+	switch {
+	case errors.Is(readErr, errDetached):
+		return reason, nil
+	case errors.Is(readErr, errServer):
+		return "", readErr
 	}
-	return readErr
+	return "", ErrLostServer
 }
 
-var errDetached = errors.New("detached")
+var (
+	errDetached = errors.New("detached")
+	errServer   = errors.New("server")
+)
 
 // JoinArgs builds a command line for Exec from shell arguments, quoting each
 // one the server's tokenizer would otherwise split or strip, so
@@ -331,12 +358,13 @@ func Exec(ep ipc.Endpoint, line string) error {
 // readFrames pumps server messages to the terminal until the session ends.
 // While overlay is set a local popup owns the screen, so screen-painting
 // messages are dropped; the input loop sends a Refresh when it clears the
-// overlay, so the next frame is a clean full repaint.
-func readFrames(pc *protocol.Conn, out io.Writer, overlay *atomic.Bool) error {
+// overlay, so the next frame is a clean full repaint. Text to copy also goes to
+// clip, for the system clipboard. reason is what the server's bye said.
+func readFrames(pc *protocol.Conn, out io.Writer, overlay *atomic.Bool, clip func(string)) (reason string, err error) {
 	for {
 		msg, err := pc.Read()
 		if err != nil {
-			return err
+			return "", err
 		}
 		switch msg.Type {
 		case protocol.TypeFrame:
@@ -344,22 +372,23 @@ func readFrames(pc *protocol.Conn, out io.Writer, overlay *atomic.Bool) error {
 				continue
 			}
 			if _, err := out.Write(msg.Data); err != nil {
-				return err
+				return "", err
 			}
 		case protocol.TypeSetClipboard:
+			clip(clipboardText(msg))
 			// An OSC 52 sequence: no visible output, so it is safe to write
 			// even while the which-key overlay is up.
 			if _, err := out.Write(msg.Data); err != nil {
-				return err
+				return "", err
 			}
 		case protocol.TypeExecReply:
 			if msg.Name != "" && !overlay.Load() {
 				out.Write([]byte("\x1b[999;1H\x1b[2K" + firstLine(msg.Name)))
 			}
 		case protocol.TypeBye:
-			return errDetached
+			return msg.Name, errDetached
 		case protocol.TypeError:
-			return errors.New("server: " + msg.Name)
+			return "", fmt.Errorf("%w: %s", errServer, msg.Name)
 		}
 	}
 }
@@ -392,6 +421,18 @@ func forwardInput(br *inReader, out *lockedWriter, term *os.File, pc *protocol.C
 			n = 1
 		}
 		return pc.Write(protocol.Message{Type: protocol.TypePassthrough, N: n})
+	}
+	// While a prompt is open the screen holds still, so a busy pane cannot
+	// paint over it or drag the cursor away. The Refresh afterwards brings
+	// everything up to date; it must follow the end of the hold, or the frame
+	// it asks for could be dropped too.
+	prompt := func(spec promptSpec, settle time.Duration) string {
+		time.Sleep(settle)
+		overlay.Store(true)
+		line := commandPrompt(br, out, pc, spec)
+		overlay.Store(false)
+		pc.Write(protocol.Message{Type: protocol.TypeRefresh})
+		return line
 	}
 	for {
 		b, err := br.ReadByte()
@@ -435,14 +476,14 @@ func forwardInput(br *inReader, out *lockedWriter, term *os.File, pc *protocol.C
 			quick, isQuick := quickPrompts[cmd]
 			switch {
 			case cmd == ':':
-				if commandPrompt(br, out, pc, linePrompt, settle) == cmdPassthrough {
+				if prompt(linePrompt, settle) == cmdPassthrough {
 					_ = togglePass()
 				}
 			case cmd == prefix:
 				// prefix twice: send one literal prefix byte to the pane.
 				pc.Write(protocol.Message{Type: protocol.TypeInput, Data: []byte{prefix}})
 			case isQuick && km.binds[string(rune(cmd))] == "":
-				commandPrompt(br, out, pc, quick, settle)
+				prompt(quick, settle)
 			case cmd == 0x1b:
 				seq := readEscBody(br)
 				if string(seq) == pasteStartSeq {
@@ -479,6 +520,10 @@ func forwardInput(br *inReader, out *lockedWriter, term *os.File, pc *protocol.C
 					if err := togglePass(); err != nil {
 						return err
 					}
+					continue
+				}
+				if what := killPrompts[cmd]; what != "" && km.confirmKill && km.binds[string(rune(cmd))] == "" {
+					prompt(confirmPrompt(what, line), settle)
 					continue
 				}
 				pc.Write(protocol.Message{Type: protocol.TypeExec, Name: line})
@@ -681,7 +726,7 @@ func parseSGRMouse(body []byte) (protocol.Message, bool) {
 	}
 	return protocol.Message{
 		Type: protocol.TypeMouse, Name: kind,
-		MX: cx - 1, MY: cy - 1, MB: cb & 3,
+		MX: cx - 1, MY: cy - 1, MB: cb & (3 | 4 | 8 | 16), // button, plus shift, alt and ctrl
 	}, true
 }
 
@@ -689,8 +734,31 @@ func parseSGRMouse(body []byte) (protocol.Message, bool) {
 // front of what the user types, and how the typed text becomes the command
 // line sent to the server. An empty command line sends nothing.
 type promptSpec struct {
-	label string
-	build func(input string) string
+	label  string
+	build  func(input string) string
+	oneKey bool // the first key is the whole answer, no Enter needed
+}
+
+// killPrompts are the default keys that end running programs, and what they
+// close, for the question asked first (see keymap.confirmKill). As in tmux, a
+// `bind` of the same key and the commands themselves never ask.
+var killPrompts = map[byte]string{
+	'x': "close this pane",
+	'&': "close this window",
+}
+
+// confirmPrompt asks before running line: y runs it, any other key does not.
+func confirmPrompt(what, line string) promptSpec {
+	return promptSpec{
+		label:  "\x1b[7m " + what + " and end what runs in it? (y/n) \x1b[0m ",
+		oneKey: true,
+		build: func(answer string) string {
+			if answer == "y" || answer == "Y" {
+				return line
+			}
+			return ""
+		},
+	}
 }
 
 // linePrompt is the ':' command prompt: what is typed is the command line.
@@ -721,21 +789,21 @@ const promptSettle = 60 * time.Millisecond
 
 // commandPrompt runs a line editor locally, drawing spec's label and the typed
 // text on the bottom row. Enter sends spec.build of the text (if non-empty),
-// Esc cancels. settle delays the first draw (see promptSettle).
+// Esc cancels. The caller repaints the row afterwards.
 //
 // It returns the command line that was entered. The passthrough command is
 // client-side state, so it is returned without being sent; the caller acts on it.
-func commandPrompt(br *inReader, out *lockedWriter, pc *protocol.Conn, spec promptSpec, settle time.Duration) string {
+func commandPrompt(br *inReader, out *lockedWriter, pc *protocol.Conn, spec promptSpec) string {
 	var buf []byte
 	draw := func() { out.WriteString("\x1b[?25h\x1b[999;1H\x1b[2K" + spec.label + string(buf)) }
-	if settle > 0 {
-		time.Sleep(settle)
-	}
 	draw()
 	for {
 		b, err := br.ReadByte()
 		if err != nil {
 			return ""
+		}
+		if spec.oneKey && b != 0x1b {
+			buf, b = []byte{b}, '\r'
 		}
 		switch b {
 		case '\r', '\n':
@@ -743,7 +811,6 @@ func commandPrompt(br *inReader, out *lockedWriter, pc *protocol.Conn, spec prom
 			if line != "" && line != cmdPassthrough {
 				pc.Write(protocol.Message{Type: protocol.TypeExec, Name: line})
 			}
-			pc.Write(protocol.Message{Type: protocol.TypeRefresh})
 			return line
 		case 0x1b: // Esc: cancel (swallow a following arrow-key body if any)
 			if string(readEscBody(br)) == pasteStartSeq {
@@ -757,7 +824,6 @@ func commandPrompt(br *inReader, out *lockedWriter, pc *protocol.Conn, spec prom
 				draw()
 				continue
 			}
-			pc.Write(protocol.Message{Type: protocol.TypeRefresh})
 			return ""
 		case 0x7f, 0x08:
 			if len(buf) > 0 {

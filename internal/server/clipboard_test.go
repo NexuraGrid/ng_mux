@@ -143,3 +143,17 @@ func readUntil(t *testing.T, c *protocol.Conn, want protocol.Type, timeout time.
 		return protocol.Message{}
 	}
 }
+
+// Text too long for OSC 52 still goes to the client, for its native clipboard.
+func TestLongCopyIsSentAsPlainText(t *testing.T) {
+	long := strings.Repeat("a", osc52MaxInput+1)
+	if m, ok := clipboardMessage(long); !ok || m.Name != long || m.Data != nil {
+		t.Fatal("a long copy should travel in Name with no OSC 52 sequence")
+	}
+	if m, ok := clipboardMessage("hi"); !ok || m.Name != "" || len(m.Data) == 0 {
+		t.Fatal("a short copy should travel as OSC 52")
+	}
+	if _, ok := clipboardMessage(strings.Repeat("a", maxClipboardText+1)); ok {
+		t.Fatal("a copy past the limit should not be sent")
+	}
+}

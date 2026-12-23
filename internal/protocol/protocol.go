@@ -36,8 +36,8 @@ const (
 	TypeListReply    Type = "list_reply"    // carries Sessions
 	TypeExecReply    Type = "exec_reply"    // result of a TypeExec; Name = output text
 	TypeError        Type = "error"         // carries Name (message text)
-	TypeBye          Type = "bye"           // server is detaching or closing this client
-	TypeSetClipboard Type = "set_clipboard" // Data is an OSC 52 sequence for the client to emit
+	TypeBye          Type = "bye"           // server is detaching or closing this client; Name says why
+	TypeSetClipboard Type = "set_clipboard" // Data is an OSC 52 sequence for the client to emit; when the text is too long for one, Name holds it as is
 )
 
 // Mouse event kinds carried in a TypeMouse message's Name.

@@ -14,7 +14,7 @@ func (t *State) parse(c rune) {
 	// TODO: update selection; see st.c:2450
 
 	if t.mode&ModeWrap != 0 && t.cur.State&cursorWrapNext != 0 {
-		t.lines[t.cur.Y][t.cur.X].Mode |= attrWrap
+		t.lines[t.cur.Y][t.cur.X].Mode |= AttrWrap
 		t.newline(true)
 	}
 
@@ -22,7 +22,7 @@ func (t *State) parse(c rune) {
 	// starts on the next line, the way xterm does.
 	wide := RuneWidth(c) == 2
 	if wide && t.cur.X == t.cols-1 {
-		t.lines[t.cur.Y][t.cur.X].Mode |= attrWrap
+		t.lines[t.cur.Y][t.cur.X].Mode |= AttrWrap
 		t.newline(true)
 	}
 

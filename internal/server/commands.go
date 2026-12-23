@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/MauricioJC3/ng_mux/internal/layout"
-	"github.com/MauricioJC3/ng_mux/internal/protocol"
 )
 
 // command is one entry in the command layer: a canonical name, optional tmux
@@ -321,7 +320,7 @@ func cmdPasteBuffer(c *cmdCtx) (string, error) {
 // --- client / server scoped commands ---
 
 func cmdDetach(c *cmdCtx) (string, error) {
-	c.cl.send(protocol.Message{Type: protocol.TypeBye})
+	c.cl.send(detachBye(c.cl))
 	return "", nil
 }
 

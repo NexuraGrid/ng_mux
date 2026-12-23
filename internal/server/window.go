@@ -204,11 +204,13 @@ func (w *window) resizeActive(dir layout.Orientation, delta, cols, rows int) {
 
 // enterCopy puts the active pane into copy-mode sized to its current rectangle.
 func (w *window) enterCopy(cols, rows int) {
-	w.enterCopyPane(w.active, cols, rows)
+	w.enterCopyPane(w.active, cols, rows, false)
 }
 
 // enterCopyPane puts pane id into copy-mode sized to its current rectangle.
-func (w *window) enterCopyPane(id layout.PaneID, cols, rows int) {
+// mouse says a wheel or a drag did it rather than the copy-mode command (see
+// copyState.mouse).
+func (w *window) enterCopyPane(id layout.PaneID, cols, rows int, mouse bool) {
 	p := w.panes[id]
 	if p == nil || p.copy != nil {
 		return
@@ -217,8 +219,22 @@ func (w *window) enterCopyPane(id layout.PaneID, cols, rows int) {
 	if w.zoom == id {
 		r = w.full(cols, rows) // the zoomed pane owns the whole content area
 	}
-	p.copy = newCopyState(max1(r.W), max1(r.H))
-	p.copy.seen = p.vt.ScrolledTotal()
+	p.copy = newCopyState(p.vt.Freeze(), max1(r.W), max1(r.H))
+	p.copy.mouse = mouse
+}
+
+// dropSelections puts every pane but keep back on its live screen if all that
+// held it was a finished mouse selection, so a worker's output never stays
+// paused behind a highlight the user has moved on from. It reports whether any
+// pane changed.
+func (w *window) dropSelections(keep layout.PaneID) (changed bool) {
+	for id, p := range w.panes {
+		if id != keep && p.copy != nil && p.copy.mouse && p.copy.hasSel && p.copy.offset == 0 {
+			p.copy = nil
+			changed = true
+		}
+	}
+	return changed
 }
 
 // hitPane returns the id of the pane occupying (x,y), accounting for zoom: a
@@ -374,17 +390,7 @@ func (w *window) views(cols, rows int, showNums bool, views []render.PaneView, s
 		if showNums {
 			pv.Badge = fmt.Sprintf(" %d ", numOf(w.zoom))
 		}
-		if zp.copy != nil {
-			zp.syncCopy()
-			*sn = zp.vt.ScrollbackView(zp.copy.offset, max1(full.H))
-			pv.Sel = zp.copy.selection()
-			pv.CopyCur = zp.copy.cursor()
-			total := zp.vt.HistoryLen()
-			pv.Overlay = fmt.Sprintf(" COPY %d/%d ", total-zp.copy.offset, total)
-		} else {
-			zp.vt.SnapshotInto(sn)
-		}
-		pv.Snap = sn
+		zp.viewInto(&pv, sn)
 		return append(views, pv), snaps
 	}
 
@@ -407,17 +413,7 @@ func (w *window) views(cols, rows int, showNums bool, views []render.PaneView, s
 		if showNums {
 			pv.Badge = fmt.Sprintf(" %d ", numOf(id))
 		}
-		if p.copy != nil {
-			p.syncCopy()
-			*sn = p.vt.ScrollbackView(p.copy.offset, max1(rects[id].H))
-			pv.Sel = p.copy.selection()
-			pv.CopyCur = p.copy.cursor()
-			total := p.vt.HistoryLen()
-			pv.Overlay = fmt.Sprintf(" COPY %d/%d ", total-p.copy.offset, total)
-		} else {
-			p.vt.SnapshotInto(sn)
-		}
-		pv.Snap = sn
+		p.viewInto(&pv, sn)
 		if titled {
 			pv.ShowTitle = true
 			pv.TitleNum = numOf(id)
@@ -429,6 +425,22 @@ func (w *window) views(cols, rows int, showNums bool, views []render.PaneView, s
 		views = append(views, pv)
 	}
 	return views, snaps
+}
+
+// viewInto fills pv with what the pane shows, using sn as storage: its live
+// screen, or in copy-mode the frozen view with the selection highlighted.
+func (p *pane) viewInto(pv *render.PaneView, sn *vterm.Snapshot) {
+	pv.Snap = sn
+	if p.copy == nil {
+		p.vt.SnapshotInto(sn)
+		return
+	}
+	p.copy.view.ViewInto(sn, p.copy.offset, max1(pv.Rect.W), max1(pv.Rect.H))
+	pv.Sel = p.copy.selection()
+	pv.Overlay = p.copy.label()
+	if !p.copy.mouse {
+		pv.CopyCur = p.copy.cursor()
+	}
 }
 
 func max1(n int) int {

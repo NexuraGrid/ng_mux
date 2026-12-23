@@ -172,7 +172,19 @@ func cmdNew(ep ipc.Endpoint, args []string) error {
 			return err
 		}
 	}
-	return client.Attach(ep, name, os.Stdin, os.Stdout)
+	return attach(ep, name)
+}
+
+// attach runs the client on this terminal. If the server vanishes under it, the
+// error says where to look and that the sessions are gone.
+func attach(ep ipc.Endpoint, session string) error {
+	err := client.Attach(ep, session, os.Stdin, os.Stdout)
+	if errors.Is(err, client.ErrLostServer) {
+		if cacheDir, cerr := os.UserCacheDir(); cerr == nil {
+			return fmt.Errorf("%w (details in %s)", err, daemonLogPath(cacheDir, ep.Name))
+		}
+	}
+	return err
 }
 
 func cmdAttach(ep ipc.Endpoint, args []string) error {
@@ -191,7 +203,7 @@ func cmdAttach(ep ipc.Endpoint, args []string) error {
 		return err
 	}
 	conn.Close()
-	return client.Attach(ep, name, os.Stdin, os.Stdout)
+	return attach(ep, name)
 }
 
 // dialServer connects to a running server. Only "nobody is listening" becomes

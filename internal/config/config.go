@@ -13,6 +13,7 @@
 //	set tab-active-bg 2
 //	set border-active-fg magenta
 //	set pane-titles off
+//	set confirm-kill off
 //	bind s split-vertical
 //	bind v split-horizontal
 //
@@ -46,9 +47,10 @@ type Config struct {
 	EscapeTime       int               // ms to wait for a sequence after a lone Esc (tmux's escape-time)
 	StatusFG         int               // status bar text colour (0..255 or theme.Default); -1 = the theme's
 	StatusBG         int               // status bar background colour (0..255 or theme.Default); -1 = the theme's
-	SetClipboard     bool              // copy-mode yank also sets the OS clipboard via OSC 52
-	Theme            string            // palette name for all chrome: dark, light or mono
+	SetClipboard     bool              // copy-mode yank also sets the system clipboard
+	Theme            string            // palette name for all chrome (theme.Names); "" = chosen by the terminal
 	PaneTitles       bool              // a title line above each pane of a split window
+	ConfirmKill      bool              // ask before the default keys close a pane or window
 	Binds            map[string]string // key (single rune) -> command line (with its arguments)
 	Colours          map[string]int    // per-element colour key (see colourKeys) -> colour
 
@@ -68,8 +70,8 @@ func Default() Config {
 		StatusFG:     -1,
 		StatusBG:     -1,
 		SetClipboard: true,
-		Theme:        theme.DefaultName,
 		PaneTitles:   true,
+		ConfirmKill:  true,
 		Binds:        map[string]string{},
 		Colours:      map[string]int{},
 	}
@@ -148,10 +150,16 @@ var colourKeys = map[string]colourTarget{
 }
 
 // Palette returns the theme the config names with any explicit status-fg /
-// status-bg and per-element colours applied on top. An unknown theme name
+// status-bg and per-element colours applied on top. With no theme named it is
+// the best one for the terminal, except that a config with colours of its own
+// keeps the default theme they were picked against. An unknown theme name
 // (which set already rejects) falls back to the default theme.
 func (c Config) Palette() theme.Palette {
-	pal, ok := theme.Lookup(c.Theme)
+	name := c.Theme
+	if name == "" && c.StatusFG < 0 && c.StatusBG < 0 && len(c.Colours) == 0 {
+		name = theme.Auto(os.Getenv)
+	}
+	pal, ok := theme.Lookup(name)
 	if !ok {
 		pal, _ = theme.Lookup(theme.DefaultName)
 	}
@@ -304,6 +312,12 @@ func (c *Config) set(name, value string) error {
 			return err
 		}
 		c.PaneTitles = on
+	case "confirm-kill":
+		on, err := parseBool(value)
+		if err != nil {
+			return err
+		}
+		c.ConfirmKill = on
 	default:
 		if _, ok := colourKeys[name]; !ok {
 			return fmt.Errorf("unknown setting %q", name)

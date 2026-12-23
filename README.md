@@ -26,7 +26,8 @@ Working now:
 - switch between sessions while attached
 - named sessions: `ngmux new -s work`, `ngmux attach -t work`
 - **scrollback + copy-mode**: scroll history, select text, yank to a paste
-  buffer, paste it back (and to the OS clipboard via OSC 52 — `set set-clipboard off` to opt out)
+  buffer, paste it back, and to the system clipboard (`set set-clipboard off`
+  to opt out). The view is frozen while you read, however much a worker prints
 - **zoom** a pane full-screen (`Ctrl-b z`), **flash pane numbers** (`Ctrl-b q`),
   **swap** / **break** / **join** panes (`Ctrl-b {` `}` `!`, `join-pane -s N`)
 - **bracketed paste**: pastes from your terminal reach the pane as text, never
@@ -48,9 +49,11 @@ Working now:
 - **rename** windows and sessions (`Ctrl-b ,` / `Ctrl-b $`)
 - **nested tmux**: `Ctrl-b Ctrl-b` sends a literal prefix, `F12` toggles a
   passthrough mode that sends every key to the pane
+- **asks before closing** a pane or window with the default keys
 - **mouse** (on by default; `set mouse off` to disable): click a pane to focus
   it, drag inside a pane to select and copy its text (only that pane's text,
-  straight to the clipboard via OSC 52 and the paste buffer), drag a border to
+  straight to the clipboard and the paste buffer), double-click for a word,
+  triple-click for a line, `Alt`+drag over apps that use the mouse, drag a border to
   resize, wheel to scroll history, click a window name or the `[+]` button in
   the status bar. Apps that ask for the mouse (vim, htop, …) get the drag
   instead; hold Shift for your terminal's own selection there
@@ -60,8 +63,7 @@ Working now:
 - cross-platform PTY (real pty on Unix; ConPTY or embedded winpty on Windows)
   and IPC (Unix socket / named pipe)
 
-Deliberately out of scope: hooks, session groups, `choose-tree`,
-system-clipboard integration.
+Deliberately out of scope: hooks, session groups, `choose-tree`.
 
 ### Scrollback caveat
 
@@ -167,12 +169,12 @@ Prefix is **Ctrl-b** (same as tmux).
 | `Ctrl-b q`      | flash each pane's index    |
 | `Ctrl-b {` / `}`| swap focused pane with previous / next |
 | `Ctrl-b !`      | break focused pane into its own window |
-| `Ctrl-b x`      | kill focused pane          |
+| `Ctrl-b x`      | kill focused pane (asks first) |
 | `Ctrl-b c`      | new window                 |
 | `Ctrl-b ,`      | rename window (asks for the name) |
 | `Ctrl-b n` / `p`| next / previous window     |
 | `Ctrl-b 0`–`9`  | select window by index     |
-| `Ctrl-b &`      | kill window                |
+| `Ctrl-b &`      | kill window (asks first)   |
 | `Ctrl-b $`      | rename session (asks for the name) |
 | `Ctrl-b (` / `)`| previous / next session    |
 | `Ctrl-b m`      | session cheat-sheet (new / attach / list) |
@@ -199,14 +201,58 @@ ways to reach the inner one:
 
 Alternatively give the outer ngmux a different prefix (`set prefix C-a`).
 
-In copy-mode: arrows / PageUp / PageDown move and scroll, `g` / `G` jump to the
-oldest / newest line, `Space` starts a selection, `Enter` or `y` copies it and
-exits, `Esc` or `q` exits.
+### Reading logs
 
-With the mouse on, a plain drag inside a pane selects text in that pane only
-(the selection stops at the pane's border) and releasing copies it, like `y` in
-copy-mode; a click without a drag just focuses. This also works after scrolling
-back with the wheel.
+Scroll back with the wheel, or with `Ctrl-b [` (copy-mode). Either way the pane
+shows a frozen picture of its history: the program keeps running and printing,
+but the lines you are reading stay put, even once `history-limit` has dropped
+them.
+
+- **After the wheel**: `PageUp` / `PageDown` scroll too; `Esc`, `q` or scrolling
+  to the bottom go back to the live screen. Any other key does the same and
+  reaches the program, as in a plain terminal.
+- **In copy-mode**: arrows / `PageUp` / `PageDown` / `Home` / `End` move and
+  scroll, `g` / `G` jump to the oldest / newest line, `Space` starts a
+  selection, `Enter`, `y` or `Ctrl-C` copies it and exits, `Esc` or `q` exits.
+
+### Copying text
+
+With the mouse on, releasing a selection copies it; the status bar confirms it.
+
+| To copy | Do this |
+|---------|---------|
+| from a shell, `nano`, `less`, a worker's logs | drag over the text |
+| a word / a line | double-click / triple-click |
+| from an app that uses the mouse (`nvim`, `micro`, `htop`) | `Alt`+drag, or `Ctrl-b [` and then drag |
+
+The selection stays highlighted until the next key or click. While it is,
+`Ctrl-C` copies it again instead of interrupting the program, and `Esc` only
+dismisses it; anything else you type reaches the program. A selection never
+crosses the pane's border, and a line the terminal wrapped is copied as one.
+
+Copied text goes to the paste buffer (`Ctrl-b ]`) and the system clipboard: with
+the native one of the machine you are sitting at (Windows, macOS, or `wl-copy` /
+`xclip` / `xsel` on Linux) and with OSC 52. Over SSH only OSC 52 can reach your
+machine, so your terminal has to support it.
+
+An editor's own copy command (`Ctrl-C` in `micro`, `"+y` in `nvim`) uses the
+clipboard of the machine the editor runs on. If that is a server, `Alt`+drag is
+the simple way out. To have nvim (0.10+) copy with OSC 52 instead:
+
+```lua
+local osc52 = require("vim.ui.clipboard.osc52")
+local function paste() return { vim.fn.getreg('"', 1, true), vim.fn.getregtype('"') } end
+vim.g.clipboard = {
+  name = "osc52 copy",
+  copy = { ["+"] = osc52.copy("+"), ["*"] = osc52.copy("*") },
+  paste = { ["+"] = paste, ["*"] = paste },
+}
+```
+
+Use that rather than `vim.g.clipboard = "osc52"`: ngmux never lets a program
+read your clipboard, so nvim would wait for an answer on every paste. micro's
+`"clipboard": "terminal"` copies too, but its own paste then does nothing: paste
+with your terminal's shortcut.
 
 To pull a pane back in from another window, `Ctrl-b : join-pane -s N` (add `-h`
 for a left/right split); it is the inverse of `Ctrl-b !`.
@@ -235,6 +281,7 @@ set status-bg 4
 set set-clipboard on
 set theme dark
 set pane-titles on
+set confirm-kill on
 bind s split-vertical
 bind v split-horizontal
 bind S split-window -v
@@ -256,22 +303,27 @@ link if arrow keys misfire; lower it to `0` if an app inside ngmux feels
 sluggish to react to `Esc`.
 
 `theme` picks the colours of everything ngmux draws itself (status bar, pane
-borders and titles, popups): `dark` (default), `light` for light terminal
-backgrounds, or `mono` for no colour at all (bold, underline and reverse video
-only). All three use just the 8 basic colours, so they work on old terminals.
+borders and titles, popups): `modern` (soft tones, needs 256 colours), `dark`,
+`light` for light terminal backgrounds, or `mono` for no colour at all (bold,
+underline and reverse video only). The last three use just the 8 basic colours,
+so they work on old terminals. By default it is `modern` where the terminal the
+server was started from has 256 colours and `dark` elsewhere, or whenever the
+config sets colours of its own.
 See [Colours](#colours) to change single colours on top of the theme.
 
 `pane-titles` (default `on`) draws a title line above each pane of a split
 window: the pane's number and the title its program set (or the window name).
 Turn it `off` to give that row back to the panes.
 
-`set-clipboard` (default `on`) also copies a copy-mode yank to the system
-clipboard using an OSC 52 escape, so `Ctrl-b ]` is not the only way to get it
+`confirm-kill` (default `on`) makes `Ctrl-b x` and `Ctrl-b &` ask before closing
+a pane or window. Your own `bind` of those keys, and the commands, never ask.
+
+`set-clipboard` (default `on`) also copies a yank to the system clipboard (see
+[Copying text](#copying-text)), so `Ctrl-b ]` is not the only way to get it
 back. It also passes on copies made by apps inside a pane (Claude Code, nvim,
 a nested tmux) with their own OSC 52, which then land in the paste buffer
 too; ngmux never answers an app's request to read the clipboard. Turn it
-`off` if your terminal does not support OSC 52 or you would rather ngmux
-never touch the clipboard; apps' copies are then ignored.
+`off` if you would rather ngmux never touch the clipboard; apps' copies are then ignored.
 
 Unknown lines are logged and skipped, never fatal.
 
@@ -280,7 +332,7 @@ Unknown lines are logged and skipped, never fatal.
 Colours live in the same config file (see [Config file](#config-file) for
 where it is read from) and, like every setting, apply when the server starts.
 
-`set theme dark|light|mono` picks the base look. Each key below then overrides
+`set theme modern|dark|light|mono` picks the base look. Each key below then overrides
 one colour of that theme, whichever theme it is; bold, underline and the rest
 of the theme stay as they are.
 
@@ -339,11 +391,14 @@ internal/
   render            composite panes + borders + status bar, ANSI frame diffing
   termio            client's real terminal: raw mode, size, resize events
   server            the daemon: sessions -> windows -> panes, broadcast loop
-    session.go        one named session: ordered windows, current window, status
+    session.go        one named session: ordered windows, current window, input
+    status.go         the status bar: tabs, hints, messages, clicks
     window.go         one window: the pane split tree and focus
-    copymode.go       per-pane scrollback / selection state machine
+    copymode.go       per-pane frozen scrollback view, its keys and text copy
+    select.go         mouse selection: drag, double and triple click
     command.go        free-form command line parser + dispatcher
     mouse.go          click-to-focus, border drag-resize, wheel-scroll
+  clipboard         the system clipboard of the client's machine
   client            the thin half: connect, raw mode, forward input, blit frames
                      (also parses mouse sequences and the ':' prompt)
   e2e               daemon + client driven through a real pty

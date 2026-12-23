@@ -3,13 +3,15 @@
 // titles, display-panes badges, the copy-mode indicator and the client's
 // popups — so they read as one visual system and switch together.
 //
-// Palettes only use the 8 base colours plus bright-black (8), or no colour at
-// all, so they render the same on a Linux console, an old conhost and a
-// modern terminal.
+// Every palette but modern only uses the 8 base colours plus bright-black (8),
+// or no colour at all, so it renders the same on a Linux console, an old
+// conhost and a modern terminal. Modern needs 256 colours; Auto picks it only
+// where they are available.
 package theme
 
 import (
 	"sort"
+	"strings"
 
 	"github.com/MauricioJC3/ng_mux/internal/vterm"
 )
@@ -92,6 +94,46 @@ func Dark() Palette {
 	}
 }
 
+// Modern is the look for terminals with 256 colours: soft accents on a dark
+// grey bar, with the same roles as Dark (blue for the session, green for where
+// you are, amber for attention). Its colours do not depend on how the terminal
+// maps the 8 base ones, so the contrast is the same everywhere.
+func Modern() Palette {
+	const (
+		ink   = 234 // text on an accent
+		bar   = 236
+		text  = 252
+		muted = 246
+		rule  = 240
+		blue  = 110
+		green = 114
+		amber = 179
+	)
+	return Palette{
+		StatusFG: bar, StatusBG: text,
+		Session: Style{FG: ink, BG: blue, Attr: bold},
+		Tab:     Style{FG: muted, BG: Inherit},
+		Active:  Style{FG: ink, BG: green, Attr: bold},
+		Alert:   Style{FG: amber, BG: Inherit, Attr: bold},
+		Mode:    Style{FG: ink, BG: amber, Attr: bold},
+
+		BorderDim:    Style{FG: rule, BG: Default},
+		BorderActive: Style{FG: green, BG: Default},
+		Title:        Style{FG: muted, BG: Default},
+		TitleActive:  Style{FG: ink, BG: green, Attr: bold},
+		Badge:        Style{FG: ink, BG: blue, Attr: bold},
+		BadgeActive:  Style{FG: ink, BG: green, Attr: bold},
+		Overlay:      Style{FG: ink, BG: amber, Attr: bold},
+
+		PopupFrame: Style{FG: blue, BG: Default},
+		PopupTitle: Style{FG: ink, BG: blue, Attr: bold},
+		PopupKey:   Style{FG: green, BG: Default, Attr: bold},
+		PopupText:  Style{FG: Default, BG: Default},
+		PopupHead:  Style{FG: blue, BG: Default, Attr: bold},
+		PopupRule:  Style{FG: rule, BG: Default},
+	}
+}
+
 // Light suits light terminal backgrounds: a light-grey bar with black text,
 // and dark accents (blue, magenta, red) instead of yellow or green text,
 // which wash out on white.
@@ -152,13 +194,26 @@ func Mono() Palette {
 	}
 }
 
-// DefaultName is the theme used when the config names none.
+// DefaultName is the theme used when the config names none and Auto has no
+// reason to prefer another.
 const DefaultName = "dark"
 
+// Auto names the theme for a terminal described by getenv's environment:
+// modern when it shows 256 colours, DefaultName otherwise.
+func Auto(getenv func(string) string) string {
+	colorterm := getenv("COLORTERM")
+	if colorterm == "truecolor" || colorterm == "24bit" ||
+		getenv("WT_SESSION") != "" || strings.Contains(getenv("TERM"), "256color") {
+		return "modern"
+	}
+	return DefaultName
+}
+
 var named = map[string]func() Palette{
-	"dark":  Dark,
-	"light": Light,
-	"mono":  Mono,
+	"dark":   Dark,
+	"light":  Light,
+	"modern": Modern,
+	"mono":   Mono,
 }
 
 // Lookup returns the palette called name and whether it exists.

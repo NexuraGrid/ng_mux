@@ -595,6 +595,13 @@ func Paint(prev, next *Frame) []byte {
 			if prev != nil && nc == prev.at(x, y) {
 				continue
 			}
+			if curY == y && curX < x && x-curX <= maxBridge {
+				// A few unchanged cells in the way: writing them again is
+				// shorter than a cursor move.
+				if bridge(&b, next, curX, x, y, lastFG, lastBG, lastAttr) {
+					curX = x
+				}
+			}
 			if curX != x || curY != y {
 				b.WriteString("\x1b[")
 				b.WriteString(strconv.Itoa(y + 1))
@@ -644,6 +651,28 @@ func Paint(prev, next *Frame) []byte {
 	}
 	b.WriteString(syncEnd)
 	return b.Bytes()
+}
+
+// maxBridge is the longest run of unchanged cells Paint writes again rather
+// than jump over: a cursor move takes six bytes or more.
+const maxBridge = 5
+
+// bridge writes cells [x0,x1) of row y if they are all plain ASCII in the style
+// already set, and reports whether it did.
+func bridge(b *bytes.Buffer, f *Frame, x0, x1, y int, fg, bg uint32, attr uint16) bool {
+	var text [maxBridge]byte
+	for x := x0; x < x1; x++ {
+		c := f.at(x, y)
+		if c.Ch == 0 {
+			c.Ch = ' '
+		}
+		if c.Ch >= utf8.RuneSelf || c.Width != 1 || c.FG != fg || c.BG != bg || c.Attr != attr {
+			return false
+		}
+		text[x-x0] = byte(c.Ch)
+	}
+	b.Write(text[:x1-x0])
+	return true
 }
 
 // syncBegin and syncEnd bracket a frame in synchronized-output mode.

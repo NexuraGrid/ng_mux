@@ -385,3 +385,44 @@ func TestPaintEmitsCursorStyleChanges(t *testing.T) {
 		t.Fatalf("changed shape not painted: %q", out)
 	}
 }
+
+// Words separated by an unchanged blank go out as one run of text, and a styled
+// or wide cell in between is never rewritten in the wrong style.
+func TestPaintBridgesShortGaps(t *testing.T) {
+	put := func(f *Frame, x int, s string, attr uint16) {
+		for _, r := range s {
+			f.set(x, 0, Cell{Ch: r, FG: vterm.ColorDefault, BG: vterm.ColorDefault, Attr: attr, Width: 1})
+			x++
+		}
+	}
+	prev, next := NewFrame(20, 1), NewFrame(20, 1)
+	put(prev, 0, strings.Repeat(" ", 20), 0)
+	put(next, 0, strings.Repeat(" ", 20), 0)
+	put(next, 0, "QA QB", 0)
+	if out := string(Paint(prev, next)); !strings.Contains(out, "QA QB") {
+		t.Errorf("gap not bridged: %q", out)
+	}
+	put(prev, 2, "x", vterm.AttrBold)
+	put(next, 2, "x", vterm.AttrBold)
+	if out := string(Paint(prev, next)); strings.Contains(out, "QAx") || !strings.Contains(out, "\x1b[1;4HQB") {
+		t.Errorf("a bold cell was rewritten in the plain style: %q", out)
+	}
+}
+
+// The bar is drawn in reverse video, so a palette's StatusFG is what shows
+// behind its text. Modern's bar must come out dark grey with light text.
+func TestModernStatusBarIsDark(t *testing.T) {
+	pal := theme.Modern()
+	f := ComposeThemedInto(nil, 10, 2, nil, []StatusSegment{{Text: "x", FG: theme.Inherit, BG: theme.Inherit},
+		{Text: "y", FG: pal.Tab.FG, BG: pal.Tab.BG}}, &pal)
+	for x, wantText := range []uint32{252, 246} {
+		c := f.at(x, 1)
+		text, back := c.FG, c.BG
+		if c.Attr&vterm.AttrReverse != 0 {
+			text, back = back, text
+		}
+		if text != wantText || back != 236 {
+			t.Errorf("cell %d shows text %d on %d, want %d on 236", x, text, back, wantText)
+		}
+	}
+}

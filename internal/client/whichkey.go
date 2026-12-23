@@ -46,14 +46,14 @@ var builtinWhichKey = []whichKeySection{
 		{"q", "show pane numbers"},
 		{"{ / }", "swap with previous / next"},
 		{"!", "break into own window"},
-		{"x", "close pane"},
+		{"x", "close pane (asks first)"},
 	}},
 	{"Windows (tabs)", []whichKeyRow{
 		{"c", "new window"},
 		{",", "rename window"},
 		{"n / p", "next / previous window"},
 		{"0-9", "select by number"},
-		{"&", "close window"},
+		{"&", "close window (asks)"},
 	}},
 	{"Sessions", []whichKeyRow{
 		{"$", "rename session"},
@@ -63,6 +63,7 @@ var builtinWhichKey = []whichKeySection{
 	}},
 	{"Copy & paste", []whichKeyRow{
 		{"[", "copy mode / scrollback"},
+		{"alt+drag", "select over any app"},
 		{"]", "paste"},
 	}},
 	{"Other", []whichKeyRow{

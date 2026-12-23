@@ -120,31 +120,6 @@ func TestAltScreenWritesDoNotCaptureHistory(t *testing.T) {
 	}
 }
 
-func TestScrolledTotalCountsPushedLines(t *testing.T) {
-	term := New(20, 4, nil)
-	term.SetHistoryLimit(3) // small cap: eviction starts well before writes stop
-	for i := 0; i < 20; i++ {
-		term.Write([]byte("z" + itoa(i) + "\r\n"))
-	}
-	if got := term.ScrolledTotal(); got != 17 {
-		t.Fatalf("ScrolledTotal() = %d, want 17 (20 lines - (4 rows - 1)), independent of the 3-line cap", got)
-	}
-	if got := term.HistoryLen(); got != 3 {
-		t.Fatalf("HistoryLen() = %d, want 3 (capped)", got)
-	}
-}
-
-func TestScrolledTotalZeroWhenCaptureDisabled(t *testing.T) {
-	term := New(20, 4, nil)
-	term.SetHistoryLimit(0)
-	for i := 0; i < 20; i++ {
-		term.Write([]byte("z" + itoa(i) + "\r\n"))
-	}
-	if got := term.ScrolledTotal(); got != 0 {
-		t.Fatalf("ScrolledTotal() = %d, want 0 while capture is disabled", got)
-	}
-}
-
 func TestWideGlyphWidthSurvivesInHistory(t *testing.T) {
 	term := New(10, 2, nil) // 2 rows: the very next linefeed at the bottom scrolls
 	term.SetHistoryLimit(10)
@@ -193,5 +168,20 @@ func TestPanicRecoveryKeepsCapturingScrollback(t *testing.T) {
 	}
 	if got := term.HistoryLen(); got <= before {
 		t.Fatalf("HistoryLen() = %d after recovery writes, want > %d: the fresh emulator must keep capturing", got, before)
+	}
+}
+
+// Scrollback rows are converted by runs of equal style: every cell must still
+// come out as it was on screen.
+func TestHistoryRowMatchesScreenRow(t *testing.T) {
+	term := New(24, 3, nil)
+	term.Write([]byte("a\x1b[1;31mbc\x1b[44m \x1b[0md日本\x1b[38;2;1;2;3me\x1b[7mf\x1b[0m   g"))
+	before := term.Snapshot()
+	term.Write([]byte("\r\n\r\n\r\n"))
+	after := term.ScrollbackView(term.HistoryLen(), 3) // row 0: the oldest line
+	for x := 0; x < 24; x++ {
+		if before.At(x, 0) != after.At(x, 0) {
+			t.Errorf("cell %d: history %+v, screen had %+v", x, after.At(x, 0), before.At(x, 0))
+		}
 	}
 }

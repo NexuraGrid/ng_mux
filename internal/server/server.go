@@ -5,10 +5,12 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +22,9 @@ import (
 // frameInterval is how often the daemon repaints. ~33 fps is smooth for a
 // terminal and cheap: a frame with no changes produces zero bytes on the wire.
 const frameInterval = 30 * time.Millisecond
+
+// minFrameGap is the shortest time between two frames painted ahead of the tick.
+const minFrameGap = 8 * time.Millisecond
 
 // defaultSessionName is used when a client attaches without naming a session.
 const defaultSessionName = "0"
@@ -41,6 +46,7 @@ type Server struct {
 
 	quitOnce sync.Once
 	done     chan struct{}
+	wake     chan struct{} // asks broadcastLoop for a frame before the next tick
 
 	// lastMinute is the wall-clock minute the broadcaster last painted, so the
 	// status-bar clock still advances even when nothing else changed. -1 forces
@@ -58,7 +64,15 @@ func newServer(ep ipc.Endpoint, initCols, initRows int, logger *log.Logger, opts
 	// daemon logger, so a recovered panic anywhere is visible in the same
 	// place regardless of which pane or connection it came from.
 	opts.logf = logger.Printf
+	wake := make(chan struct{}, 1)
+	opts.wake = func() {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	}
 	return &Server{
+		wake:       wake,
 		ep:         ep,
 		log:        logger,
 		initCols:   initCols,
@@ -197,7 +211,7 @@ func (s *Server) sessionEmptied(name string) {
 	for c := range s.clients {
 		if c.session() == name {
 			c.setSession("")
-			c.send(protocol.Message{Type: protocol.TypeBye})
+			c.send(bye(fmt.Sprintf("session %q ended", name)))
 		}
 	}
 	s.mu.Unlock()
@@ -370,16 +384,19 @@ func (s *Server) serveClient(pc *protocol.Conn, attach protocol.Message) {
 		case protocol.TypeExec:
 			out, err := s.execCommand(cl, msg.Name)
 			if err != nil {
-				cl.send(protocol.Message{Type: protocol.TypeExecReply, Name: "error: " + err.Error()})
-			} else if out != "" {
-				cl.send(protocol.Message{Type: protocol.TypeExecReply, Name: out})
+				out = "error: " + err.Error()
+			}
+			// On the status bar, not as a reply for the client to print: that
+			// landed on top of the bar and the next repaint erased it unread.
+			if sess := s.sessionByName(cl.session()); sess != nil && out != "" {
+				sess.notify(strings.ReplaceAll(strings.TrimSpace(out), "\n", " | "))
 			}
 		case protocol.TypeCommand:
 			// Legacy fixed-command path. CmdDetach still gets an immediate
 			// teardown; everything else is translated to a registry command
 			// line and run through the one dispatch path.
 			if msg.Name == protocol.CmdDetach {
-				cl.send(protocol.Message{Type: protocol.TypeBye})
+				cl.send(detachBye(cl))
 				return
 			}
 			if line := commandLine(msg.Name, msg.N); line != "" {
@@ -388,21 +405,19 @@ func (s *Server) serveClient(pc *protocol.Conn, attach protocol.Message) {
 				}
 			}
 		case protocol.TypeKillServer:
-			cl.send(protocol.Message{Type: protocol.TypeBye})
 			s.quit()
 			return
 		}
 	}
 }
 
-// sendClipboard mirrors copied text to cl's terminal clipboard with OSC 52,
-// unless set-clipboard is off or there is nothing to copy.
+// sendClipboard mirrors copied text to cl's system clipboard, unless set-clipboard is off or there is nothing to copy.
 func (s *Server) sendClipboard(cl *client, text string) {
 	if text == "" || !s.opts.setClipboard {
 		return
 	}
-	if seq := osc52(text); seq != nil {
-		cl.send(protocol.Message{Type: protocol.TypeSetClipboard, Data: seq})
+	if m, ok := clipboardMessage(text); ok {
+		cl.send(m)
 	}
 }
 
@@ -447,17 +462,26 @@ func (s *Server) sessionByName(name string) *session {
 // broadcastLoop repaints on every tick, but only for sessions that actually
 // changed: a session with no pane output and no pending needsRepaint is skipped
 // entirely, so an idle daemon does no rendering work. The status-bar clock is
-// kept live by repainting once when the wall-clock minute rolls over.
+// kept live by repainting once when the wall-clock minute rolls over. What a
+// user is waiting for (the echo of a key, a scroll) wakes it before the tick.
 func (s *Server) broadcastLoop() {
 	t := time.NewTicker(frameInterval)
 	defer t.Stop()
+	var last time.Time
 	for {
 		select {
 		case <-s.done:
 			return
 		case <-t.C:
-			s.tick()
+		case <-s.wake:
+			// Never faster than minFrameGap, which also gathers output that
+			// arrives in several pieces into one frame.
+			if d := minFrameGap - time.Since(last); d > 0 {
+				time.Sleep(d)
+			}
 		}
+		s.tick()
+		last = time.Now()
 	}
 }
 
@@ -498,9 +522,9 @@ func (s *Server) tick() {
 		// queue is full (it stopped reading) cannot stall this tick; such a
 		// client just misses the copy.
 		if text := sess.takeClipboard(s.opts.setClipboard); text != "" && s.opts.setClipboard {
-			if seq := osc52(text); seq != nil {
+			if m, ok := clipboardMessage(text); ok {
 				for _, c := range viewers {
-					c.trySend(protocol.Message{Type: protocol.TypeSetClipboard, Data: seq})
+					c.trySend(m)
 				}
 			}
 		}
@@ -554,6 +578,7 @@ func (s *Server) markDirty(sess *session) {
 	sess.mu.Lock()
 	sess.needsRepaint = true
 	sess.mu.Unlock()
+	s.opts.wake()
 }
 
 // resetAllClients forces every attached client's next frame to be a full
@@ -648,7 +673,27 @@ func (s *Server) shutdownAll() {
 	for _, sess := range sessions {
 		sess.shutdown()
 	}
+	// Every client still here is told why before its connection closes, so it
+	// can tell this from a crash. A stuck one costs at most flushTimeout.
+	var wg sync.WaitGroup
 	for c := range clients {
-		c.close()
+		c.trySend(bye("the last session ended or the server was stopped"))
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c.closeAfterFlush(flushTimeout)
+		}()
 	}
+	wg.Wait()
+}
+
+// bye is the message that ends a client, with the reason it shows the user.
+func bye(reason string) protocol.Message {
+	return protocol.Message{Type: protocol.TypeBye, Name: reason}
+}
+
+// detachBye is the bye for a client that asked to detach.
+func detachBye(c *client) protocol.Message {
+	name := c.session()
+	return bye(fmt.Sprintf("detached from session %q, still running (ngmux attach -t %s to return)", name, name))
 }

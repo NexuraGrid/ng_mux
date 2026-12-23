@@ -90,6 +90,9 @@ type Cell struct {
 	BG    uint32
 	Attr  uint16
 	Width uint8
+	// Wrap marks the last cell of a row whose line continues on the next row
+	// (the terminal wrapped it, the program sent no line break).
+	Wrap bool
 }
 
 func blankCell() Cell { return Cell{Ch: ' ', FG: ColorDefault, BG: ColorDefault, Width: 1} }
@@ -154,12 +157,10 @@ type Term struct {
 	histHead int
 	histLen  int
 
-	// scrolledTotal counts every line ever pushed into history (not just the
-	// ones currently retained). Copy-mode uses it to keep its view anchored
-	// while more output arrives and lines it is looking at age out the
-	// bottom. It only advances when a line is actually pushed, so it stays at
-	// zero while capture is disabled.
-	scrolledTotal uint64
+	// sharedRows is how many of the oldest retained rows a Frozen may still
+	// be reading: their backing arrays must be replaced, never overwritten.
+	// Rows are evicted oldest first, so a count is enough.
+	sharedRows int
 
 	// pending buffers the trailing bytes of a multi-byte UTF-8 rune left
 	// incomplete at the end of a Write call, so they can be prepended to the
@@ -268,6 +269,7 @@ func (t *Term) SetHistoryLimit(n int) {
 	t.histHead = 0
 	t.histLen = keep
 	t.histCap = n
+	t.sharedRows = max(0, t.sharedRows-(oldLen-keep))
 }
 
 // Write feeds pty output into the emulator. Scrollback capture happens inside
@@ -396,16 +398,6 @@ func (t *Term) HistoryLen() int {
 	return t.histLen
 }
 
-// ScrolledTotal is the number of lines ever pushed into history, including
-// ones since evicted by the ring's capacity. It only advances when a line is
-// actually pushed (never while capture is disabled). Copy-mode uses it to
-// anchor its view by count rather than by index while output keeps arriving.
-func (t *Term) ScrolledTotal() uint64 {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.scrolledTotal
-}
-
 // InputModes reports the subset of the emulator's terminal modes the server
 // needs to route mouse input and translate wheel notches: which flavour of
 // mouse reporting the app currently has enabled (at most one of the four at a
@@ -532,58 +524,12 @@ func (t *Term) copyScreen(dst *Snapshot) {
 }
 
 // ScrollbackView returns a viewRows-tall window over history+live, starting
-// offset lines above the bottom. offset 0 is the live screen; offset ==
-// HistoryLen() is scrolled as far back as possible. The cursor is not shown.
-//
-// It reads live rows directly from the emulator (one t.t.Lock for the whole
-// call) instead of snapshotting the entire grid first, so only the result
-// itself is allocated.
+// offset lines above the bottom (see Frozen.ViewInto).
 func (t *Term) ScrollbackView(offset, viewRows int) Snapshot {
-	if viewRows <= 0 {
-		viewRows = 1
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	histLen := t.histLen
-	total := histLen + t.rows
-
-	if offset < 0 {
-		offset = 0
-	}
-	if offset > histLen {
-		offset = histLen
-	}
-	end := total - offset   // exclusive index of the bottom visible row + 1
-	start := end - viewRows // may be negative -> top padded with blanks
-
-	cols := t.cols
-	snap := Snapshot{Cols: cols, Rows: viewRows, Cells: make([]Cell, cols*viewRows)}
-
-	t.t.Lock()
-	defer t.t.Unlock()
-	snap.Title = t.t.Title()
-	for r := 0; r < viewRows; r++ {
-		for x := 0; x < cols; x++ {
-			snap.Cells[r*cols+x] = blankCell()
-		}
-		src := start + r
-		if src < 0 || src >= total {
-			continue
-		}
-		if src < histLen {
-			row := t.historyRow(src)
-			for x := 0; x < cols && x < len(row); x++ {
-				snap.Cells[r*cols+x] = row[x]
-			}
-			continue
-		}
-		y := src - histLen
-		for x := 0; x < cols; x++ {
-			snap.Cells[r*cols+x] = toCell(t.t.Cell(x, y))
-		}
-	}
-	return snap
+	var s Snapshot
+	f := t.Freeze()
+	f.ViewInto(&s, offset, f.screen.Cols, viewRows)
+	return s
 }
 
 // historyRow returns the oldest-first logical row i (0 <= i < t.histLen).
@@ -603,15 +549,18 @@ func (t *Term) pushHistory(g []vt10x.Glyph) {
 	if t.histCap <= 0 {
 		return
 	}
-	t.scrolledTotal++
-
 	var slot int
+	shared := false
 	if t.histLen < len(t.histBuf) {
 		slot = (t.histHead + t.histLen) % len(t.histBuf)
 		t.histLen++
 	} else {
 		slot = t.histHead
 		t.histHead = (t.histHead + 1) % len(t.histBuf)
+		if t.sharedRows > 0 {
+			t.sharedRows--
+			shared = true
+		}
 	}
 
 	// Trailing plain blanks are not stored: ScrollbackView pads short rows
@@ -623,13 +572,26 @@ func (t *Term) pushHistory(g []vt10x.Glyph) {
 		n--
 	}
 	row := t.histBuf[slot]
-	if cap(row) < n {
+	if shared || cap(row) < n {
 		row = make([]Cell, n, len(g))
 	} else {
 		row = row[:n]
 	}
-	for i, gl := range g[:n] {
-		row[i] = toCell(gl)
+	// Neighbouring cells mostly share their style: convert it once per run.
+	var last vt10x.Glyph
+	var style Cell
+	for i := range row {
+		gl := &g[i]
+		if i == 0 || gl.Mode != last.Mode || gl.FG != last.FG || gl.BG != last.BG {
+			last = *gl
+			style = toCell(last)
+		}
+		row[i] = style
+		if style.Width != 0 {
+			if row[i].Ch = gl.Char; gl.Char == 0 {
+				row[i].Ch = ' '
+			}
+		}
 	}
 	t.histBuf[slot] = row
 }
@@ -643,7 +605,7 @@ func plainBlank(g vt10x.Glyph) bool {
 	if g.Mode == 0 && g.FG == vt10x.DefaultFG && g.BG == vt10x.DefaultBG {
 		return true // what a cleared cell holds: the common case
 	}
-	return g.Mode&(vt10x.AttrWide|vt10x.AttrWideTail) == 0 && convAttr(g.Mode) == 0 &&
+	return g.Mode&(vt10x.AttrWide|vt10x.AttrWideTail|vt10x.AttrWrap) == 0 && convAttr(g.Mode) == 0 &&
 		convColor(g.FG) == ColorDefault && convColor(g.BG) == ColorDefault
 }
 
@@ -651,7 +613,7 @@ func toCell(g vt10x.Glyph) Cell {
 	fg, bg, attr := convColor(g.FG), convColor(g.BG), convAttr(g.Mode)
 	if g.Mode&vt10x.AttrWideTail != 0 {
 		// Spacer after a double-width glyph: no character, zero width.
-		return Cell{Ch: 0, FG: fg, BG: bg, Attr: attr, Width: 0}
+		return Cell{Ch: 0, FG: fg, BG: bg, Attr: attr, Width: 0, Wrap: g.Mode&vt10x.AttrWrap != 0}
 	}
 	ch := g.Char
 	if ch == 0 {
@@ -661,7 +623,7 @@ func toCell(g vt10x.Glyph) Cell {
 	if g.Mode&vt10x.AttrWide != 0 {
 		width = 2
 	}
-	return Cell{Ch: ch, FG: fg, BG: bg, Attr: attr, Width: width}
+	return Cell{Ch: ch, FG: fg, BG: bg, Attr: attr, Width: width, Wrap: g.Mode&vt10x.AttrWrap != 0}
 }
 
 // convColor maps a vt10x.Color to our uint32 encoding.

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"sync/atomic"
+	"time"
 
 	"github.com/MauricioJC3/ng_mux/internal/layout"
 	"github.com/MauricioJC3/ng_mux/internal/ptyx"
@@ -29,16 +30,13 @@ type screen interface {
 	// SnapshotInto is Snapshot writing into a caller-owned value so the hot
 	// render path can reuse one buffer per pane instead of allocating.
 	SnapshotInto(dst *vterm.Snapshot)
-	ScrollbackView(offset, rows int) vterm.Snapshot
+	// Freeze captures scrollback and screen for copy-mode to read.
+	Freeze() *vterm.Frozen
 	HistoryLen() int
 	SetHistoryLimit(n int)
 	// Dirty reports whether bytes have arrived (or a resize happened) since the
 	// last Snapshot. The broadcaster uses it to skip idle sessions entirely.
 	Dirty() bool
-	// ScrolledTotal is the number of lines ever pushed into history (never
-	// reset by eviction). copyState.sync uses it to keep an anchored
-	// copy-mode view fixed while more output arrives.
-	ScrolledTotal() uint64
 	// InputModes reports the app's current mouse/alt-screen/app-cursor modes,
 	// used to decide whether a mouse event should be forwarded to the pane's
 	// own app instead of driving copy-mode.
@@ -75,6 +73,10 @@ type pane struct {
 	// it while the pane's window is the one being shown. Unlike vt.Dirty it is
 	// not tripped by a resize, so re-attaching does not light up every tab.
 	output atomic.Bool
+
+	// onOutput, when set, is called after each piece of output has been fed to
+	// the emulator. Set by the session before pump starts.
+	onOutput func()
 
 	// logf reports unusual daemon-side conditions tied to this pane (a
 	// recovered emulator panic, a pump goroutine that itself panicked) so
@@ -129,17 +131,62 @@ const maxWriteChunk = 4096
 func (p *pane) pump(onExit func(*pane)) {
 	defer recoverAndLog(p.logf, fmt.Sprintf("pane %d pump", p.id))
 	buf := make([]byte, 32*1024)
+	var pace readPacer
 	for {
 		n, err := p.pt.Read(buf)
 		if n > 0 {
 			p.feed(buf[:n])
 			p.output.Store(true)
+			if p.onOutput != nil {
+				p.onOutput()
+			}
 		}
 		if err != nil {
 			break
 		}
+		if d := pace.after(n, time.Now()); d > 0 {
+			time.Sleep(d)
+		}
 	}
 	onExit(p)
+}
+
+// readPacer spots a child that floods its pty with small writes (a worker
+// logging line by line) and has pump pause briefly between reads, so many lines
+// are picked up at once instead of waking the daemon for each. Big reads, and
+// ordinary interactive output, are never delayed.
+type readPacer struct {
+	windowStart time.Time
+	small       int // small reads since windowStart
+}
+
+const (
+	smallRead    = 1024
+	paceWindow   = 20 * time.Millisecond
+	paceAfter    = 30 // small reads in one window that count as a flood
+	pacePause    = time.Millisecond
+	paceMinReads = 5 // small reads in one window that keep a flood going
+)
+
+// after records a read of n bytes at now and returns how long to wait before
+// the next one.
+func (r *readPacer) after(n int, now time.Time) time.Duration {
+	if now.Sub(r.windowStart) > paceWindow {
+		// While pausing, a flood shows as few reads per window: carry it over.
+		flood := r.small >= paceAfter
+		kept := r.small - paceAfter
+		r.windowStart, r.small = now, 0
+		if flood && kept >= paceMinReads {
+			r.small = paceAfter
+		}
+	}
+	if n >= smallRead {
+		return 0
+	}
+	if r.small++; r.small > paceAfter {
+		return pacePause
+	}
+	return 0
 }
 
 // feed writes data into the emulator in slices of at most maxWriteChunk bytes
@@ -171,42 +218,41 @@ func (p *pane) write(data []byte) {
 	}
 }
 
+// showsNewOutput reports whether the pane's part of the next frame would
+// differ. In copy-mode it shows a frozen view, so its child's output changes
+// nothing on screen; only a key or the mouse does, and those mark the session.
+func (p *pane) showsNewOutput() bool { return p.copy == nil && p.vt.Dirty() }
+
 func (p *pane) resize(cols, rows int) {
 	p.vt.Resize(cols, rows)
 	_ = p.pt.Resize(cols, rows)
 	if p.copy != nil {
-		p.copy.rows, p.copy.cols = rows, cols
-		if p.copy.cy >= rows {
-			p.copy.cy = rows - 1
+		p.copy.resize(cols, rows)
+	}
+}
+
+// copyKeys feeds input to copy-mode one key at a time. It returns the text to
+// store in the paste buffer (empty unless a key copied) and the input that is
+// for the child after all: everything from the key that left copy-mode by
+// passing through, or whatever was typed after the one that ended it.
+func (p *pane) copyKeys(data []byte) (yank string, rest []byte) {
+	for len(data) > 0 && p.copy != nil {
+		key := nextKey(data)
+		switch p.copy.key(key) {
+		case copyPass:
+			p.copy = nil
+			return yank, data
+		case copyExit:
+			p.copy = nil
+		case copyYank:
+			yank = p.copy.selectedText()
+			if !p.copy.keepAfterYank() {
+				p.copy = nil
+			}
 		}
+		data = data[len(key):]
 	}
-}
-
-// syncCopy re-anchors the pane's copy-mode offset (see copyState.sync) against
-// however many lines have been pushed into history since it was last synced.
-// A no-op when the pane is not in copy-mode.
-func (p *pane) syncCopy() {
-	if p.copy != nil {
-		p.copy.sync(p.vt.ScrolledTotal(), p.vt.HistoryLen())
-	}
-}
-
-// copyKey feeds one key chunk to copy-mode. It returns the text to store in the
-// paste buffer (empty unless the key was a yank) and whether copy-mode ended.
-func (p *pane) copyKey(data []byte) (yank string, exited bool) {
-	cs := p.copy
-	if cs == nil {
-		return "", false
-	}
-	p.syncCopy()
-	exit, doYank := cs.key(data, p.vt.HistoryLen())
-	if doYank {
-		yank = cs.selectedText(p.vt)
-	}
-	if exit {
-		p.copy = nil
-	}
-	return yank, exit
+	return yank, data
 }
 
 func (p *pane) close() {

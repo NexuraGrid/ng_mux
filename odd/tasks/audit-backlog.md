@@ -15,8 +15,9 @@ Done and merged to `main`
 
 Pending
 - Needs the user on real Windows: B16 elevated vs non-elevated terminal; B24 every improvement on Windows Server 2016 (winpty).
-- Advisories: B6-B12, B20.
-- Performance: B13 (vt10x `clear()` on log floods).
+- Advisories: B7-B12, B20 (B6, paste in copy-mode, fixed in `odd/tasks/reliability-copy-logs.md`).
+- Performance: B13 improved there too (`clear()` fills rows by copying; batched reads); more needs emulator rework.
+- Needs the user on real Windows: native clipboard, Alt+drag over nvim/micro, the modern theme on Server 2016.
 - Product: B14 (mouse capture default).
 - Follow-ups from PR #39 (`odd/tasks/real-bugs-b17-b21.md`): harden `TestExecArgsKeepQuoting` (it also matches the echoed input); fd-based socket dir check for a misconfigured non-sticky base dir.
 
