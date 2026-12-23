@@ -125,7 +125,10 @@ func TestReadFramesHoldsFramesWhileOverlayIsUp(t *testing.T) {
 	overlay.Store(true)
 
 	done := make(chan error, 1)
-	go func() { done <- readFrames(protocol.NewConn(cliSide), &buf, &overlay) }()
+	go func() {
+		_, err := readFrames(protocol.NewConn(cliSide), &buf, &overlay, func(string) {})
+		done <- err
+	}()
 
 	// Sent while the overlay is up: must not reach the terminal.
 	if err := srv.Write(protocol.Message{Type: protocol.TypeFrame, Data: []byte("HIDDEN")}); err != nil {

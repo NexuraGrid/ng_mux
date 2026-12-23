@@ -5,6 +5,7 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -198,7 +199,7 @@ func (s *Server) sessionEmptied(name string) {
 	for c := range s.clients {
 		if c.session() == name {
 			c.setSession("")
-			c.send(protocol.Message{Type: protocol.TypeBye})
+			c.send(bye(fmt.Sprintf("session %q ended", name)))
 		}
 	}
 	s.mu.Unlock()
@@ -383,7 +384,7 @@ func (s *Server) serveClient(pc *protocol.Conn, attach protocol.Message) {
 			// teardown; everything else is translated to a registry command
 			// line and run through the one dispatch path.
 			if msg.Name == protocol.CmdDetach {
-				cl.send(protocol.Message{Type: protocol.TypeBye})
+				cl.send(detachBye(cl))
 				return
 			}
 			if line := commandLine(msg.Name, msg.N); line != "" {
@@ -392,21 +393,19 @@ func (s *Server) serveClient(pc *protocol.Conn, attach protocol.Message) {
 				}
 			}
 		case protocol.TypeKillServer:
-			cl.send(protocol.Message{Type: protocol.TypeBye})
 			s.quit()
 			return
 		}
 	}
 }
 
-// sendClipboard mirrors copied text to cl's terminal clipboard with OSC 52,
-// unless set-clipboard is off or there is nothing to copy.
+// sendClipboard mirrors copied text to cl's system clipboard, unless set-clipboard is off or there is nothing to copy.
 func (s *Server) sendClipboard(cl *client, text string) {
 	if text == "" || !s.opts.setClipboard {
 		return
 	}
-	if seq := osc52(text); seq != nil {
-		cl.send(protocol.Message{Type: protocol.TypeSetClipboard, Data: seq})
+	if m, ok := clipboardMessage(text); ok {
+		cl.send(m)
 	}
 }
 
@@ -502,9 +501,9 @@ func (s *Server) tick() {
 		// queue is full (it stopped reading) cannot stall this tick; such a
 		// client just misses the copy.
 		if text := sess.takeClipboard(s.opts.setClipboard); text != "" && s.opts.setClipboard {
-			if seq := osc52(text); seq != nil {
+			if m, ok := clipboardMessage(text); ok {
 				for _, c := range viewers {
-					c.trySend(protocol.Message{Type: protocol.TypeSetClipboard, Data: seq})
+					c.trySend(m)
 				}
 			}
 		}
@@ -652,7 +651,27 @@ func (s *Server) shutdownAll() {
 	for _, sess := range sessions {
 		sess.shutdown()
 	}
+	// Every client still here is told why before its connection closes, so it
+	// can tell this from a crash. A stuck one costs at most flushTimeout.
+	var wg sync.WaitGroup
 	for c := range clients {
-		c.close()
+		c.trySend(bye("the last session ended or the server was stopped"))
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c.closeAfterFlush(flushTimeout)
+		}()
 	}
+	wg.Wait()
+}
+
+// bye is the message that ends a client, with the reason it shows the user.
+func bye(reason string) protocol.Message {
+	return protocol.Message{Type: protocol.TypeBye, Name: reason}
+}
+
+// detachBye is the bye for a client that asked to detach.
+func detachBye(c *client) protocol.Message {
+	name := c.session()
+	return bye(fmt.Sprintf("detached from session %q, still running (ngmux attach -t %s to return)", name, name))
 }

@@ -96,6 +96,8 @@ func newHarnessOn(t *testing.T, session string) *harness {
 	// plain POSIX shell so a developer's interactive rc files (prompt wizards,
 	// Nerd-Font checks, etc.) cannot take over the pane and break assertions.
 	t.Setenv("SHELL", "/bin/sh")
+	// The client runs in-process too: keep it off the developer's clipboard.
+	t.Setenv("SSH_CONNECTION", "e2e")
 
 	ep := ipc.Endpoint{Name: "e2e-" + strings.ReplaceAll(t.Name(), "/", "_")}
 	ipc.Remove(ep)
@@ -285,7 +287,7 @@ func TestKillWindowReturnsToRemaining(t *testing.T) {
 	h.send("\x02c") // second window
 	time.Sleep(600 * time.Millisecond)
 	h.reset()
-	h.send("\x02&") // kill the second window -> back to window 0
+	h.send("\x02&y") // kill the second window -> back to window 0
 	if !h.waitFor("HOME_MARK", 3*time.Second) {
 		t.Fatalf("killing a window did not return to the remaining one; got:\n%q", h.screen())
 	}
@@ -294,7 +296,7 @@ func TestKillWindowReturnsToRemaining(t *testing.T) {
 func TestKillLastWindowEndsSessionAndClient(t *testing.T) {
 	h := newHarness(t)
 	time.Sleep(400 * time.Millisecond)
-	h.send("\x02&") // kill the only window -> session empties -> server stops
+	h.send("\x02&y") // kill the only window -> session empties -> server stops
 	select {
 	case <-h.cliErr:
 	case <-time.After(3 * time.Second):

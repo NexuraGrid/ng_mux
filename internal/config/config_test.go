@@ -491,3 +491,16 @@ func TestDefaultShellExistingPathWithSpacesStaysWhole(t *testing.T) {
 		t.Errorf("got prog %q args %q, want %q with no args", cfg.DefaultShell, cfg.DefaultShellArgs, sh)
 	}
 }
+
+func TestConfirmKill(t *testing.T) {
+	if !Default().ConfirmKill {
+		t.Fatal("confirm-kill should default to on")
+	}
+	c := Default()
+	if err := c.set("confirm-kill", "off"); err != nil || c.ConfirmKill {
+		t.Fatalf("set confirm-kill off: err=%v value=%v", err, c.ConfirmKill)
+	}
+	if err := c.set("confirm-kill", "maybe"); err == nil {
+		t.Fatal("a bad value should be rejected")
+	}
+}
