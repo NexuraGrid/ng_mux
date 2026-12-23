@@ -18,7 +18,7 @@ func colours(p Palette) map[string]int {
 	return out
 }
 
-// Every theme must render on old terminals: the 8 base colours plus
+// Every theme but modern must render on old terminals: the 8 base colours plus
 // bright-black at most, never the 256-colour or truecolour range.
 func TestThemesUseOnlyBaseColours(t *testing.T) {
 	for _, name := range Names() {
@@ -26,9 +26,13 @@ func TestThemesUseOnlyBaseColours(t *testing.T) {
 		if !ok {
 			t.Fatalf("Lookup(%q) failed for a listed name", name)
 		}
+		limit := 8
+		if name == "modern" {
+			limit = 255
+		}
 		for field, c := range colours(p) {
-			if c != Default && c != Inherit && (c < 0 || c > 8) {
-				t.Errorf("%s.%s = %d, want 0..8, Default or Inherit", name, field, c)
+			if c != Default && c != Inherit && (c < 0 || c > limit) {
+				t.Errorf("%s.%s = %d, want 0..%d, Default or Inherit", name, field, c, limit)
 			}
 		}
 	}
@@ -55,8 +59,31 @@ func TestLightAvoidsYellowText(t *testing.T) {
 	}
 }
 
+// Auto only picks the 256-colour theme where the terminal says it has them.
+func TestAuto(t *testing.T) {
+	for _, c := range []struct{ key, value, want string }{
+		{"COLORTERM", "truecolor", "modern"},
+		{"COLORTERM", "24bit", "modern"},
+		{"TERM", "xterm-256color", "modern"},
+		{"WT_SESSION", "some-id", "modern"},
+		{"TERM", "xterm", "dark"},
+		{"TERM", "linux", "dark"},
+		{"NOTHING", "", "dark"},
+	} {
+		got := Auto(func(k string) string {
+			if k == c.key {
+				return c.value
+			}
+			return ""
+		})
+		if got != c.want {
+			t.Errorf("Auto with %s=%s = %q, want %q", c.key, c.value, got, c.want)
+		}
+	}
+}
+
 func TestLookupAndNames(t *testing.T) {
-	if got := Names(); !reflect.DeepEqual(got, []string{"dark", "light", "mono"}) {
+	if got := Names(); !reflect.DeepEqual(got, []string{"dark", "light", "modern", "mono"}) {
 		t.Errorf("Names() = %v", got)
 	}
 	if _, ok := Lookup("solarized"); ok {

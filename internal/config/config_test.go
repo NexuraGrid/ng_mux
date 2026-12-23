@@ -145,23 +145,48 @@ func TestParseKeyForms(t *testing.T) {
 	}
 }
 
+// basicTerminal makes the test's terminal one without 256 colours.
+func basicTerminal(t *testing.T) {
+	t.Helper()
+	t.Setenv("TERM", "xterm")
+	t.Setenv("COLORTERM", "")
+	t.Setenv("WT_SESSION", "")
+}
+
+// With no theme named the terminal decides, unless the config has colours of
+// its own: those were picked against the dark theme.
+func TestDefaultThemeFollowsTerminal(t *testing.T) {
+	basicTerminal(t)
+	t.Setenv("TERM", "xterm-256color")
+	if got := Default().Palette(); got != theme.Modern() {
+		t.Errorf("256-colour terminal: palette = %+v, want modern", got)
+	}
+	cfg, _ := LoadFile(writeConf(t, "set session-bg 5\n"))
+	want := theme.Dark()
+	want.Session.BG = 5
+	if got := cfg.Palette(); got != want {
+		t.Errorf("own colours: palette = %+v, want dark with that colour", got)
+	}
+}
+
 func TestThemeDefaultsDarkAndParses(t *testing.T) {
+	basicTerminal(t)
 	def, _ := LoadFile(filepath.Join(t.TempDir(), "none.conf"))
-	if def.Theme != "dark" {
-		t.Errorf("theme default = %q, want dark", def.Theme)
+	if def.Theme != "" {
+		t.Errorf("theme default = %q, want none named", def.Theme)
 	}
 	if got, want := def.Palette(), theme.Dark(); got != want {
 		t.Errorf("default palette = %+v, want the dark theme", got)
 	}
-	for _, name := range []string{"dark", "light", "mono"} {
+	for _, name := range []string{"dark", "light", "modern", "mono"} {
 		cfg, _ := LoadFile(writeConf(t, "set theme "+name+"\n"))
 		if len(cfg.Warnings) != 0 || cfg.Theme != name {
 			t.Errorf("`set theme %s` = %q, warnings %v", name, cfg.Theme, cfg.Warnings)
 		}
 	}
 	bad, _ := LoadFile(writeConf(t, "set theme solarized\n"))
-	if len(bad.Warnings) != 1 || bad.Theme != "dark" {
-		t.Errorf("unknown theme should warn and keep dark, got %q / %v", bad.Theme, bad.Warnings)
+	if len(bad.Warnings) != 1 || bad.Theme != "" {
+		t.Errorf("unknown theme should warn and keep the default, got %q / %v", bad.Theme, bad.Warnings)
 	}
 }
 
@@ -261,6 +286,7 @@ set pane-title-active-bg bright-blue
 
 // A bad colour warns, naming the key and the value, and is ignored.
 func TestBadColourValueWarns(t *testing.T) {
+	basicTerminal(t)
 	cfg, _ := LoadFile(writeConf(t, "set tab-active-bg purple\nset status-fg 300\nset border-bg 4\n"))
 	if len(cfg.Warnings) != 3 {
 		t.Fatalf("expected 3 warnings, got %v", cfg.Warnings)

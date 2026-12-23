@@ -385,3 +385,26 @@ func TestPaintEmitsCursorStyleChanges(t *testing.T) {
 		t.Fatalf("changed shape not painted: %q", out)
 	}
 }
+
+// Words separated by an unchanged blank go out as one run of text, and a styled
+// or wide cell in between is never rewritten in the wrong style.
+func TestPaintBridgesShortGaps(t *testing.T) {
+	put := func(f *Frame, x int, s string, attr uint16) {
+		for _, r := range s {
+			f.set(x, 0, Cell{Ch: r, FG: vterm.ColorDefault, BG: vterm.ColorDefault, Attr: attr, Width: 1})
+			x++
+		}
+	}
+	prev, next := NewFrame(20, 1), NewFrame(20, 1)
+	put(prev, 0, strings.Repeat(" ", 20), 0)
+	put(next, 0, strings.Repeat(" ", 20), 0)
+	put(next, 0, "QA QB", 0)
+	if out := string(Paint(prev, next)); !strings.Contains(out, "QA QB") {
+		t.Errorf("gap not bridged: %q", out)
+	}
+	put(prev, 2, "x", vterm.AttrBold)
+	put(next, 2, "x", vterm.AttrBold)
+	if out := string(Paint(prev, next)); strings.Contains(out, "QAx") || !strings.Contains(out, "\x1b[1;4HQB") {
+		t.Errorf("a bold cell was rewritten in the plain style: %q", out)
+	}
+}

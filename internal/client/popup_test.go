@@ -83,15 +83,15 @@ func TestPopupPaintUsesPalette(t *testing.T) {
 	}
 }
 
-// The mono theme's popups use no colour codes at all, and nothing uses the
-// 256-colour palette in any theme.
+// The mono theme's popups use no colour codes at all, and only modern uses
+// the 256-colour palette.
 func TestPopupPaintColourRange(t *testing.T) {
 	for _, name := range theme.Names() {
 		pal, _ := theme.Lookup(name)
 		var b strings.Builder
 		samplePopup().paint(&b, 1, 1, &pal)
 		out := b.String()
-		if strings.Contains(out, "38;5;") || strings.Contains(out, "48;5;") {
+		if name != "modern" && (strings.Contains(out, "38;5;") || strings.Contains(out, "48;5;")) {
 			t.Errorf("%s popup uses 256-colour codes: %q", name, out)
 		}
 		if name == "mono" && regexp.MustCompile(`;(3[0-7]|4[0-7]|9[0-7]|10[0-7])[;m]`).MatchString(out) {
