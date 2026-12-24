@@ -9,14 +9,17 @@ import (
 	"io"
 	"log"
 	"net"
+	osexec "os/exec"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MauricioJC3/ng_mux/internal/config"
 	"github.com/MauricioJC3/ng_mux/internal/ipc"
 	"github.com/MauricioJC3/ng_mux/internal/protocol"
+	"github.com/MauricioJC3/ng_mux/internal/render"
 )
 
 // frameInterval is how often the daemon repaints. ~33 fps is smooth for a
@@ -44,14 +47,28 @@ type Server struct {
 	order    []string
 	clients  map[*client]struct{}
 
+	// agentMu serializes giving names to agents, which must be unique across
+	// sessions. Taken before mu and any session's mu.
+	agentMu sync.Mutex
+
+	// tasks is what agents asked each other, oldest first. Guarded by agentMu.
+	tasks     []*task
+	lastTask  int
+	mailTimes mailTimes
+	// findAgent finds the program of an agent: exec.LookPath but in tests.
+	findAgent func(name string) (string, error)
+
 	quitOnce sync.Once
 	done     chan struct{}
+	imgs     atomic.Int32  // attached clients whose terminal shows images
 	wake     chan struct{} // asks broadcastLoop for a frame before the next tick
 
 	// lastMinute is the wall-clock minute the broadcaster last painted, so the
 	// status-bar clock still advances even when nothing else changed. -1 forces
 	// the first tick to paint.
 	lastMinute int
+	// lastSweep is when the broadcaster last looked for agents that ended.
+	lastSweep time.Time
 }
 
 // newServer builds a Server with no listener attached. Splitting construction
@@ -82,6 +99,8 @@ func newServer(ep ipc.Endpoint, initCols, initRows int, logger *log.Logger, opts
 		clients:    make(map[*client]struct{}),
 		done:       make(chan struct{}),
 		lastMinute: -1,
+		mailTimes:  defaultMailTimes,
+		findAgent:  osexec.LookPath,
 	}
 }
 
@@ -107,6 +126,7 @@ func Run(ep ipc.Endpoint, initCols, initRows int, logger *log.Logger) error {
 		setClipboard:     cfg.SetClipboard,
 		palette:          cfg.Palette(),
 		paneTitles:       cfg.PaneTitles,
+		agentTasks:       cfg.AgentTasks,
 	})
 
 	ln, err := ipc.Listen(ep)
@@ -329,8 +349,9 @@ func (s *Server) serveClient(pc *protocol.Conn, attach protocol.Message) {
 		return
 	}
 	cl := newClient(pc, sess.name)
-	cl.setSize(attach.Cols, attach.Rows)
+	cl.setSize(attach)
 	cl.pal = &s.opts.palette
+	cl.graphics = attach.Graphics
 	s.addClient(cl)
 	defer s.removeClient(cl)
 	s.fitSessions()
@@ -358,7 +379,7 @@ func (s *Server) serveClient(pc *protocol.Conn, attach protocol.Message) {
 				}
 			}
 		case protocol.TypeResize:
-			cl.setSize(msg.Cols, msg.Rows)
+			cl.setSize(msg)
 			s.fitSessions()
 			cl.reset()
 		case protocol.TypeRefresh:
@@ -494,6 +515,11 @@ func (s *Server) broadcastLoop() {
 func (s *Server) tick() {
 	defer recoverAndLog(s.log.Printf, "broadcastLoop tick")
 
+	// With no client attached too: agents may be working for each other.
+	if time.Since(s.lastSweep) >= agentSweep {
+		s.sweepAgents()
+	}
+
 	clients, sessions, ok := s.tickSnapshot()
 	if !ok {
 		return
@@ -537,11 +563,21 @@ func (s *Server) tick() {
 				}
 			}
 		}
+		// Images are collected after the frame is composed and queued before
+		// it, so a terminal always has the image its cells refer to.
+		var frame *render.Frame
+		if need {
+			frame = sess.frame()
+		}
+		if s.imgs.Load() > 0 {
+			panes := sess.shownPanes()
+			for _, c := range viewers {
+				c.offerGraphics(panes)
+			}
+		}
 		if !need {
 			continue
 		}
-
-		frame := sess.frame()
 		for _, c := range viewers {
 			c.offerFrame(frame)
 		}
@@ -595,12 +631,18 @@ func (s *Server) addClient(c *client) {
 	s.mu.Lock()
 	s.clients[c] = struct{}{}
 	s.mu.Unlock()
+	if c.graphics {
+		s.imgs.Add(1)
+	}
 }
 
 func (s *Server) removeClient(c *client) {
 	s.mu.Lock()
 	delete(s.clients, c)
 	s.mu.Unlock()
+	if c.graphics {
+		s.imgs.Add(-1)
+	}
 	s.fitSessions()
 	// Let a bye queued just before returning (detach, kill-server) reach the
 	// wire before the connection closes.
@@ -620,8 +662,9 @@ func (s *Server) removeClient(c *client) {
 // changed: attach, detach, resize, refresh and session switches.
 func (s *Server) fitSessions() {
 	type fit struct {
-		cols, rows int
-		viewers    []*client
+		cols, rows   int
+		cellW, cellH int
+		viewers      []*client
 	}
 	s.mu.Lock()
 	fits := make(map[*session]*fit)
@@ -636,6 +679,11 @@ func (s *Server) fitSessions() {
 			fits[sess] = f
 		}
 		f.viewers = append(f.viewers, c)
+		// The smallest cell too, so an image never comes out larger than its
+		// place on any of the terminals.
+		if w, h := c.cellSize(); w > 0 && (f.cellW == 0 || w*h < f.cellW*f.cellH) {
+			f.cellW, f.cellH = w, h
+		}
 		cols, rows := c.size()
 		if cols <= 0 || rows <= 0 {
 			continue // size unknown: does not constrain the session
@@ -653,7 +701,7 @@ func (s *Server) fitSessions() {
 		if f.cols == 0 || f.rows == 0 {
 			continue
 		}
-		if sess.resize(f.cols, f.rows) {
+		if sess.resize(f.cols, f.rows, f.cellW, f.cellH) {
 			for _, c := range f.viewers {
 				c.reset()
 			}

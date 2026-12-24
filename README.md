@@ -17,6 +17,10 @@ just kills the client — the daemon and your shells keep running.
 
 Working now:
 
+- **coding agents**: see which Claude Code or Codex is working and which one
+  waits for you, jump to it, start more of them in any project or in a copy of
+  the same one, and let them give each other tasks (see
+  [Coding agents](#coding-agents))
 - background daemon, auto-spawned on first `ngmux`
 - **multiple sessions**, each with **multiple windows**, each a tree of panes
   (`ngmux new -s NAME`, `Ctrl-b : new-session -s NAME`, `Ctrl-b m` for the
@@ -39,6 +43,16 @@ Working now:
   the cursor shape it picks (block, underline, bar); detaching restores your
   terminal's default cursor
 - **double-width characters** (CJK, emoji) render across two columns in panes and the status bar
+- **images** from apps that use kitty unicode placeholders, in terminals that
+  show them (nxgterm, kitty, Ghostty). Images an app draws at the cursor instead
+  are not shown, and apps that ask whether images work get no answer, so some
+  must be told: `TERM_PROGRAM=ghostty yazi`. ngmux recognizes the terminal by
+  its environment; where that does not arrive (SSH), start it with
+  `NGMUX_GRAPHICS=1` (`0` turns images off). Images need an ngmux **server** on
+  0.12.0 or later: with an older one, the Yazi command above garbles its whole
+  screen (see [Install](#install) for how to update). From the release after
+  0.19.0, nxgterm's tools profile sets `TERM_PROGRAM` for Yazi on Linux and macOS
+- **combining marks** (accents, emoji variation selectors) stay on their character
 - **config file** (`~/.config/ngmux/ngmux.conf`): custom prefix key, key
   bindings, history limit, default shell, status-bar colours
 - **command layer**: `ngmux <command> [args]` scripts the running server
@@ -99,7 +113,24 @@ Prefer a package? `go install github.com/MauricioJC3/ng_mux/cmd/ngmux@latest`
 ngmux update
 ```
 
-`ngmux version` prints the installed version.
+This replaces the program, but a server that is already running stays on the
+old version. Run `ngmux kill-server` and start ngmux again to finish the
+update; that **closes every session**, so save your work first. `ngmux version`
+prints the installed version, not the running server's.
+
+### Using Claude Code or Codex?
+
+Installing or updating ngmux does not touch your agents' settings. Connect each
+one once:
+
+```sh
+ngmux agent install claude   # shows the change and asks first
+ngmux agent install codex    # then open codex and trust the hooks with /hooks
+```
+
+Then press `Ctrl-b a` to see them all, and `n` there to start one. To let one
+take work from the others, press `t` on it there. More in
+[Coding agents](#coding-agents).
 
 ### Build from source
 
@@ -178,6 +209,7 @@ Prefix is **Ctrl-b** (same as tmux).
 | `Ctrl-b $`      | rename session (asks for the name) |
 | `Ctrl-b (` / `)`| previous / next session    |
 | `Ctrl-b m`      | session cheat-sheet (new / attach / list) |
+| `Ctrl-b a`      | coding agents: state, jump to one, start one with `n` (see [Coding agents](#coding-agents)) |
 | `Ctrl-b [`      | enter copy-mode (scrollback) |
 | `Ctrl-b ]`      | paste the paste buffer     |
 | `Ctrl-b :`      | command prompt             |
@@ -257,6 +289,131 @@ with your terminal's shortcut.
 To pull a pane back in from another window, `Ctrl-b : join-pane -s N` (add `-h`
 for a left/right split); it is the inverse of `Ctrl-b !`.
 
+### Coding agents
+
+Run Claude Code or Codex in several panes and see from anywhere which one is
+working and which one waits for you. Install the hooks once per agent:
+
+```sh
+ngmux agent install claude   # shows the change and asks first
+ngmux agent install codex    # then open codex and trust them with /hooks
+```
+
+The installer and `ngmux update` remind you of these commands when they find an
+agent that is not connected yet.
+
+Sessions of that agent started afterwards inside a pane show up by themselves.
+The tab of a window carries the most urgent state of its agents:
+
+| Mark | State | Meaning |
+|------|-------|---------|
+| `!`  | blocked | waits for you: a permission or a question. A hidden window also takes the alert colour |
+| `%`  | limited | out of quota |
+| `*`  | working | a turn is running |
+| `-`  | idle | the turn is over |
+| `?`  | unknown | registered, nothing heard yet |
+
+`Ctrl-b a` lists the agents of every session: arrows or `j` / `k` and `Enter`, or
+the number, go to its pane. From a shell or a script:
+
+```sh
+ngmux agent list                  # add --json for a script
+ngmux agent read claude           # the last lines of its pane
+ngmux agent read claude --last    # its answer at the end of its last turn
+ngmux agent register api --role backend   # inside a pane: give it a name
+```
+
+#### Start an agent
+
+Press `Ctrl-b a`, then `n`. The form has everything filled in, so `Enter` is
+enough; change what you want with the arrows:
+
+- **Project**: the folder you are in. `←` `→` go through the other projects next
+  to it, and typing part of a name or a path finds one. For an API and its web
+  page, start one agent in each.
+- **What to do**: the first thing to tell it. It can stay empty.
+- **Own copy**: a git worktree on a new branch, in `<project>-worktrees` next to
+  the project, so two agents on one repository do not write over each other.
+  It is on by default when another agent already works in that repository.
+- **Takes tasks**: whether other agents may give it work (see below).
+
+ngmux names the agent, its window and its branch after the task or the project.
+When the agent ends, its window stays as a shell in that folder.
+
+You can also ask an agent for it in your own words ("start another agent in
+~/src/web and have it build the login page"), or use the command:
+
+```sh
+ngmux agent new                                  # here, with every default
+ngmux agent new ui --dir ~/src/web --role frontend
+ngmux agent new --worktree "fix the login page"  # branch fix-the-login-page
+```
+
+A copy starts from the last commit: what you have not committed, and ignored
+files such as `.env` or `node_modules`, are not in it. ngmux does not merge or
+delete it. Once you have merged the branch, run `git worktree remove FOLDER`. The
+first time in a folder, Claude Code and Codex may ask whether you trust it.
+
+#### Agents that work together
+
+Tell an agent to share its work, in your own words ("ask codex to review this"),
+or do it yourself. Windows and sessions do not matter, only names:
+
+```sh
+ngmux agent ask codex "Review the diff of this branch in ~/src/api"
+ngmux agent send codex "The API is on port 8081 now"   # no answer comes back
+ngmux agent tasks          # who asked whom, and how it goes
+ngmux agent wait 3         # print the answer to task 3 once there is one
+ngmux agent cancel 3
+```
+
+**You decide who takes work.** An agent gets nothing from others until you press
+`t` on it in the `Ctrl-b a` panel, or `set agent-tasks on` in the config file for
+all of them. `ngmux` commands cannot do it, since agents run commands. That stops
+mistakes, not a program set on fooling ngmux: it runs as your user.
+
+- A busy agent gets the task when its turn ends. In an idle one ngmux types a
+  line such as `ngmux: work on task #3 from claude` and a hook adds the text.
+- Nothing is typed into an agent that waits for a permission, or while its input
+  box may hold text of yours. It goes on after your next prompt.
+- The answer is what the agent says at the end of its turn, and goes back to
+  whoever asked. If you interrupt it, it fails or it is closed, that is told
+  instead.
+- An agent keeps its own permissions. Think twice before allowing one that runs
+  without asking: it will act on what the others tell it.
+- With the hooks installed, each session starts with a short note that tells the
+  agent its name here, which others run, with their role and folder, and how to
+  ask them. It also asks it to tell the others when it changes something they
+  rely on, such as an API. When agents come or go, it hears with your next prompt.
+- An agent can start another one, but what it wants from it is a task like any
+  other: it waits until you allow it.
+- After 20 tasks in a row without a prompt of yours, agents must ask you first.
+- Codex cannot reach ngmux from its sandbox, so it asks you before it gives
+  work to others. Receiving and answering need nothing.
+- Tasks are kept in memory: `ngmux kill-server` loses them.
+
+Good to know:
+
+- The hooks go in `~/.claude/settings.json` or `~/.codex/hooks.json`
+  (`CLAUDE_CONFIG_DIR` and `CODEX_HOME` are honoured). Your own settings stay, a
+  copy is left next to the file, and `ngmux agent uninstall claude|codex` removes
+  only what ngmux added. Uninstall before deleting ngmux, or the agent will
+  complain about a missing command.
+- Quota used comes from Claude Code's status line, on subscription plans only,
+  and from Codex's session file at the end of each turn. If you already have a
+  status line in Claude Code it is left alone and usage shows as `?`.
+- Claude Code reports an interrupted turn since 2.1.335; with an older one the
+  agent stays `working` until its next turn ends.
+- No agent says when its permission prompt was answered, so `Enter`, `y` or a
+  digit typed in a blocked pane counts as the answer.
+- Agents started by another agent (`codex exec` run by Claude Code, say) are not
+  listed: the pane shows the one you talk to.
+- An agent that is killed cannot say goodbye. Claude Code, and Codex on Linux,
+  are cleared within seconds; elsewhere Codex stays listed until another agent starts in that pane, or until
+  `ngmux agent report --state exited` there.
+- Any other program can report too: every pane has its id in `NGMUX_PANE`, and
+  `ngmux agent report --kind mytool --state working` is all it takes.
+
 ### Config file
 
 ngmux reads the first of these that applies:
@@ -282,6 +439,7 @@ set set-clipboard on
 set theme dark
 set pane-titles on
 set confirm-kill on
+set agent-tasks off
 bind s split-vertical
 bind v split-horizontal
 bind S split-window -v
@@ -314,6 +472,9 @@ See [Colours](#colours) to change single colours on top of the theme.
 `pane-titles` (default `on`) draws a title line above each pane of a split
 window: the pane's number and the title its program set (or the window name).
 Turn it `off` to give that row back to the panes.
+
+`agent-tasks` (default `off`) lets every coding agent take work from the others
+(see [Coding agents](#coding-agents)).
 
 `confirm-kill` (default `on`) makes `Ctrl-b x` and `Ctrl-b &` ask before closing
 a pane or window. Your own `bind` of those keys, and the commands, never ask.

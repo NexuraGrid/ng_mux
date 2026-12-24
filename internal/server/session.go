@@ -31,6 +31,8 @@ type sessionOpts struct {
 	palette theme.Palette
 	// paneTitles draws a title line above each pane of a split window.
 	paneTitles bool
+	// agentTasks lets new coding agents take work from other agents.
+	agentTasks bool
 
 	// newPane builds a pane. Nil means the production factory (startPane);
 	// tests inject a fake so session/window logic runs without a real shell.
@@ -62,7 +64,8 @@ type session struct {
 	nextPaneID   layout.PaneID
 	nextWindowID int
 
-	cols, rows int // viewport: the smallest attached client (see Server.fitSessions); rows includes status
+	cols, rows   int // viewport: the smallest attached client (see Server.fitSessions); rows includes status
+	cellW, cellH int // a cell in pixels on the clients' terminals, 0 if unknown
 
 	pasteBuf   string      // last copy-mode yank; target of the paste command
 	statusHits []statusHit // clickable status-bar regions, rebuilt each frame
@@ -139,6 +142,13 @@ func newSession(name string, cols, rows int, opts sessionOpts, onEmpty func(stri
 		p, err := newPane(id, cols, rows, shell, histLimit)
 		if p != nil {
 			p.onOutput = s.paneOutput
+			if p.uid == 0 { // a fake: startPane numbers its own
+				p.uid = paneUID.Add(1)
+			}
+			if s.cellW > 0 && s.cellH > 0 {
+				p.cellW, p.cellH = s.cellW, s.cellH
+				_ = p.pt.Resize(cols, rows, cols*p.cellW, rows*p.cellH)
+			}
 		}
 		return p, err
 	}
@@ -153,6 +163,24 @@ func newSession(name string, cols, rows int, opts sessionOpts, onEmpty func(stri
 // it.
 const echoWindow = 150 * time.Millisecond
 
+// paneUID numbers the panes of every session (see pane.uid).
+var paneUID atomic.Uint64
+
+// shownPanes returns the panes of the current window.
+func (s *session) shownPanes() []*pane {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w := s.current()
+	if w == nil {
+		return nil
+	}
+	panes := make([]*pane, 0, len(w.panes))
+	for _, p := range w.panes {
+		panes = append(panes, p)
+	}
+	return panes
+}
+
 // paneOutput is called by a pane's pump after each piece of output.
 func (s *session) paneOutput() {
 	if s.opts.wake != nil && time.Now().UnixNano()-s.lastInput.Load() < int64(echoWindow) {
@@ -166,11 +194,18 @@ func (s *session) paneOutput() {
 // button all go through here. Caller holds mu (except during newSession, where
 // the session is not yet shared).
 func (s *session) spawnWindow(cols, rows int) (*window, error) {
-	w, err := newWindow(s.nextWin(), s.defaultWindowName(), s.nextPane(), cols, rows,
-		s.shellArgv(), s.opts.historyLimit, s.opts.newPane, s.opts.logf)
+	return s.spawnWindowWith(s.defaultWindowName(), s.shellArgv(), cols, rows)
+}
+
+// spawnWindowWith is spawnWindow with a name and the program of its first pane.
+// Those split off later run the shell.
+func (s *session) spawnWindowWith(name string, argv []string, cols, rows int) (*window, error) {
+	w, err := newWindow(s.nextWin(), name, s.nextPane(), cols, rows,
+		argv, s.opts.historyLimit, s.opts.newPane, s.opts.logf)
 	if err != nil {
 		return nil, err
 	}
+	w.shell = s.shellArgv()
 	w.titles = s.opts.paneTitles
 	for _, p := range w.panes {
 		go p.pump(s.reportExit)
@@ -358,21 +393,30 @@ func (s *session) removeWindowAt(i int) {
 	}
 }
 
-// resize sets the session's viewport and relays every window out to it. It
-// reports whether the size actually changed.
-func (s *session) resize(cols, rows int) bool {
+// resize sets the session's viewport, and the size of its cells in pixels (0 if
+// unknown), and relays every window out to it. It reports whether the viewport
+// changed, which a new cell size alone does not.
+func (s *session) resize(cols, rows, cellW, cellH int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if cols <= 0 || rows <= 0 || (cols == s.cols && rows == s.rows) {
+	if cols <= 0 || rows <= 0 {
+		return false
+	}
+	resized := cols != s.cols || rows != s.rows
+	if !resized && cellW == s.cellW && cellH == s.cellH {
 		return false
 	}
 	s.cols, s.rows = cols, rows
+	s.cellW, s.cellH = cellW, cellH
 	s.needsRepaint = true
 	content := s.contentRows()
 	for _, w := range s.windows {
+		for _, p := range w.panes {
+			p.cellW, p.cellH = cellW, cellH
+		}
 		w.applyLayout(cols, content)
 	}
-	return true
+	return resized
 }
 
 // input routes raw bytes to the focused pane: through its copy-mode scroller
@@ -400,6 +444,12 @@ func (s *session) routeInput(data []byte) (p *pane, inCopy bool, yanked string, 
 		p = w.panes[w.active]
 	}
 	if p == nil || p.copy == nil {
+		if p != nil && p.agent != nil {
+			p.agent.typed(data)
+			if p.agent.answered(data) {
+				s.needsRepaint = true
+			}
+		}
 		return p, false, "", data
 	}
 	yanked, rest = p.copyKeys(data)

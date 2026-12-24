@@ -39,7 +39,7 @@ func runInputEventsFrom(t *testing.T, km keymap, r io.Reader) []string {
 	pal := theme.Dark()
 	var overlay atomic.Bool
 	go func() {
-		forwardInput(ir, &lockedWriter{w: io.Discard}, term, protocol.NewConn(cli), km, &pal, 10*time.Millisecond, &overlay)
+		forwardInput(ir, &lockedWriter{w: io.Discard}, term, protocol.NewConn(cli), km, &pal, 10*time.Millisecond, &overlay, agentDaemon{})
 		cli.Close()
 	}()
 

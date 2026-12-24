@@ -297,9 +297,9 @@ func (p *blockingPty) Read([]byte) (int, error) {
 	return 0, io.EOF
 }
 
-func (p *blockingPty) Close() error                { return nil }
-func (p *blockingPty) Resize(cols, rows int) error { return nil }
-func (p *blockingPty) attempted() bool             { return p.started.Load() }
+func (p *blockingPty) Close() error                          { return nil }
+func (p *blockingPty) Resize(cols, rows, xpx, ypx int) error { return nil }
+func (p *blockingPty) attempted() bool                       { return p.started.Load() }
 
 func TestMouseForwardWritesOutsideSessionLock(t *testing.T) {
 	// The pane's pty must be blockingPty from construction: pump() reads

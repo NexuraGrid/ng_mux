@@ -152,6 +152,9 @@ func (s *session) buildStatus(cols int) []render.StatusSegment {
 			w.activityShown = w.hasOutput()
 		}
 		entry := fmt.Sprintf(" %d %s ", i, truncateWidth(w.name, maxTabName))
+		if mark := w.agentMark(); mark != "" {
+			entry += mark + " "
+		}
 		tabs = append(tabs, entry)
 		widths = append(widths, vterm.StringWidth(entry))
 		total += widths[i]
@@ -202,7 +205,7 @@ func (s *session) buildStatus(cols int) []render.StatusSegment {
 	arrow := func(text string, target, from, to int) {
 		st := theme.Style{FG: theme.Inherit, BG: theme.Inherit}
 		for i := from; i < to; i++ {
-			if s.windows[i].activityShown {
+			if s.windows[i].activityShown || s.windows[i].hasBlockedAgent() {
 				st = pal.Alert
 				break
 			}
@@ -222,7 +225,7 @@ func (s *session) buildStatus(cols int) []render.StatusSegment {
 		switch w := s.windows[i]; {
 		case i == s.cur:
 			add(tabs[i], pal.Active)
-		case w.activityShown:
+		case w.activityShown || w.hasBlockedAgent():
 			add(tabs[i], pal.Alert)
 		default:
 			add(tabs[i], pal.Tab)

@@ -66,6 +66,8 @@ func (s *blockingScreen) Dirty() bool                  { return s.dirty.Load() }
 func (s *blockingScreen) InputModes() vterm.InputModes { return vterm.InputModes{} }
 func (s *blockingScreen) TakeClipboard() string        { return "" }
 
+func (s *blockingScreen) Graphics(uint64) ([][]byte, uint64) { return nil, 0 }
+
 func TestSessionDirtyLifecycle(t *testing.T) {
 	_, ff, sess := setupSession(t)
 

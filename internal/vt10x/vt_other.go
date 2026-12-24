@@ -19,6 +19,7 @@ func newTerminal(info TerminalInfo) *terminal {
 	t := &terminal{newState(info.w, info.onScrollOut)}
 	t.onSync = info.onSync
 	t.onClipboard = info.onClipboard
+	t.onGraphics = info.onGraphics
 	t.init(info.cols, info.rows)
 	return t
 }

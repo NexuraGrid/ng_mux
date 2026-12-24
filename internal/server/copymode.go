@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/MauricioJC3/ng_mux/internal/render"
+	"github.com/MauricioJC3/ng_mux/internal/vt10x"
 	"github.com/MauricioJC3/ng_mux/internal/vterm"
 )
 
@@ -237,8 +238,13 @@ func extractText(view *vterm.Frozen, ax, al, bx, bl int) string {
 		line.Reset()
 		for x := x0; x <= x1; x++ {
 			switch c := cells[x]; {
+			case c.Ch == vt10x.Placeholder:
+				line.WriteByte(' ') // a piece of an image, not text
 			case c.Ch != 0:
 				line.WriteRune(c.Ch)
+				for _, m := range c.Marks.Runes(nil) {
+					line.WriteRune(m)
+				}
 			case c.Width != 0:
 				line.WriteByte(' ')
 			} // else: the spacer after a double-width character

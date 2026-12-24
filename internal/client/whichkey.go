@@ -30,7 +30,7 @@ type whichKeySection struct {
 const whichKeyPrefixKey = "{prefix}"
 
 // builtinWhichKey mirrors defaultKeyCommands plus the keys forwardInput and
-// resolveKey handle specially (digits, arrows, ':', ',', '$', 'm', the prefix
+// resolveKey handle specially (digits, arrows, ':', ',', '$', 'm', 'a', the prefix
 // itself) in reading order with human labels. resolveKey and forwardInput stay
 // the single source of truth for behaviour; this table is display only, so a
 // binding change must be reflected here by hand. Descriptions are kept short
@@ -59,6 +59,7 @@ var builtinWhichKey = []whichKeySection{
 		{"$", "rename session"},
 		{"( / )", "previous / next session"},
 		{"m", "session help"},
+		{"a", "agents (state, jump, new)"},
 		{"d", "detach (keeps running)"},
 	}},
 	{"Copy & paste", []whichKeyRow{

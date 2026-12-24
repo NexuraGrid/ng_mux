@@ -36,7 +36,7 @@ type client struct {
 	pc *protocol.Conn
 
 	ctrl       chan protocol.Message
-	frameReady chan struct{} // capacity 1: a frame is waiting in pending
+	frameReady chan struct{} // capacity 1: a frame or images are waiting
 
 	closeOnce  sync.Once
 	closed     chan struct{}
@@ -54,6 +54,8 @@ type client struct {
 	sess     string       // name of the session this client is currently viewing
 	cols     int          // last terminal size this client reported
 	rows     int
+	cellW    int // size of a cell in pixels on that terminal, 0 if unknown
+	cellH    int
 
 	// passthrough mirrors the client's passthrough mode (all keys, prefix
 	// included, go to the pane). It only changes what this client's status
@@ -61,6 +63,14 @@ type client struct {
 	passthrough bool
 	pal         *theme.Palette
 	stamped     render.Frame // scratch for the stamped copy
+
+	// graphics is whether the client's terminal shows kitty images; it never
+	// changes. images are commands for it that the writer has yet to take
+	// (guarded by mu), and imagesSent, used only by the broadcaster, is how far
+	// into each pane's commands it got, by pane.uid.
+	graphics   bool
+	images     [][]byte
+	imagesSent map[uint64]uint64
 
 	// mouse is this client's in-progress pointer interaction. It is read and
 	// written only by the client's own serveClient goroutine, under the lock
@@ -96,10 +106,22 @@ func (c *client) setSession(name string) {
 }
 
 // setSize records the client's last reported terminal size.
-func (c *client) setSize(cols, rows int) {
+func (c *client) setSize(m protocol.Message) {
 	c.mu.Lock()
-	c.cols, c.rows = cols, rows
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	c.cols, c.rows = m.Cols, m.Rows
+	c.cellW, c.cellH = 0, 0
+	if m.Cols > 0 && m.Rows > 0 && m.XPixel >= m.Cols && m.YPixel >= m.Rows {
+		c.cellW, c.cellH = m.XPixel/m.Cols, m.YPixel/m.Rows
+	}
+}
+
+// cellSize returns the size of a cell on the client's terminal in pixels (0,0
+// if unknown).
+func (c *client) cellSize() (w, h int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cellW, c.cellH
 }
 
 // size returns the client's last reported terminal size (0,0 if unknown).
@@ -185,6 +207,68 @@ func (c *client) offerFrame(frame *render.Frame) {
 	}
 }
 
+// maxImageMessage is about how much image data goes in one message.
+const maxImageMessage = 1 << 20
+
+// offerGraphics queues the image commands of panes that this client has not
+// been sent. While earlier ones are still waiting it does nothing, and a later
+// tick catches up. Only the broadcast goroutine calls it.
+func (c *client) offerGraphics(panes []*pane) {
+	if !c.graphics {
+		return
+	}
+	c.mu.Lock()
+	waiting := len(c.images) > 0
+	c.mu.Unlock()
+	if waiting {
+		return
+	}
+	var images [][]byte
+	for _, p := range panes {
+		chunks, last := p.vt.Graphics(c.imagesSent[p.uid])
+		if last == c.imagesSent[p.uid] {
+			continue
+		}
+		images = append(images, chunks...)
+		if c.imagesSent == nil {
+			c.imagesSent = make(map[uint64]uint64)
+		}
+		c.imagesSent[p.uid] = last
+	}
+	if len(images) == 0 {
+		return
+	}
+	c.mu.Lock()
+	c.images = images
+	c.mu.Unlock()
+	select {
+	case c.frameReady <- struct{}{}:
+	default:
+	}
+}
+
+// writeImages puts the queued image commands on the wire. Each message holds
+// whole escape sequences, so whatever the client writes between two messages
+// cannot land inside one.
+func (c *client) writeImages() bool {
+	c.mu.Lock()
+	images := c.images
+	c.images = nil
+	c.mu.Unlock()
+	var data []byte
+	for i, chunk := range images {
+		data = append(data, chunk...)
+		if len(data) < maxImageMessage && i < len(images)-1 {
+			continue
+		}
+		if !c.write(protocol.Message{Type: protocol.TypeGraphics, Data: data}) {
+			return false
+		}
+		data = data[:0]
+	}
+	return true
+}
+
 // passthroughMarker is the status-bar pill a client in passthrough mode sees.
 // F12 is the key that turns the mode off again.
 const passthroughMarker = " PASSTHROUGH · F12 "
@@ -267,6 +351,9 @@ func (c *client) writeLoop() {
 				return
 			}
 		case <-c.frameReady:
+			if !c.writeImages() {
+				return
+			}
 			data := c.takeFrame()
 			if data == nil {
 				continue

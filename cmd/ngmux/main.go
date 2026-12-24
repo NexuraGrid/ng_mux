@@ -70,6 +70,8 @@ func main() {
 		fmt.Println("ngmux " + versionString())
 	case "update", "upgrade":
 		err = selfUpdate(os.Stdout, hasFlag(args, "--force"))
+	case "agent":
+		err = cmdAgent(ep, args)
 	case "run":
 		// `ngmux run <command line...>` — explicit form.
 		err = client.Exec(ep, strings.Join(args, " "))
@@ -102,6 +104,14 @@ func usage(w io.Writer) {
                              ngmux select-layout tiled
                              ngmux rename-window build
 
+agents (Claude Code, Codex) running in panes:
+  ngmux agent install KIND   add ngmux's hooks to claude or codex, so their
+                             state shows here (agent uninstall KIND undoes it)
+  ngmux agent new            start an agent here (easier: Ctrl-b a, then n)
+  ngmux agent list           list agents with state and quota used
+  ngmux agent help           every agent command
+  Ctrl-b a                   list them while attached and jump to one
+
 sessions:
   ngmux new -s NAME          create a session and attach to it
   ngmux attach -t NAME       re-attach to a running session
@@ -114,7 +124,7 @@ prefix key: Ctrl-b
   H/J/K/L  resize pane     d  detach                 :  command prompt
   c  new window            n / p  next / prev window   0-9  select window
   &  kill window           ( / )  prev / next session   m  session help
-  [  copy-mode             ]  paste
+  [  copy-mode             ]  paste                  a  agents
 `)
 }
 

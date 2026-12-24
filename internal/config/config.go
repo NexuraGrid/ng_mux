@@ -50,6 +50,7 @@ type Config struct {
 	SetClipboard     bool              // copy-mode yank also sets the system clipboard
 	Theme            string            // palette name for all chrome (theme.Names); "" = chosen by the terminal
 	PaneTitles       bool              // a title line above each pane of a split window
+	AgentTasks       bool              // coding agents may give each other work without asking for each one
 	ConfirmKill      bool              // ask before the default keys close a pane or window
 	Binds            map[string]string // key (single rune) -> command line (with its arguments)
 	Colours          map[string]int    // per-element colour key (see colourKeys) -> colour
@@ -312,6 +313,12 @@ func (c *Config) set(name, value string) error {
 			return err
 		}
 		c.PaneTitles = on
+	case "agent-tasks":
+		on, err := parseBool(value)
+		if err != nil {
+			return err
+		}
+		c.AgentTasks = on
 	case "confirm-kill":
 		on, err := parseBool(value)
 		if err != nil {

@@ -11,6 +11,10 @@ func (t *State) parse(c rune) {
 			return
 		}
 	}
+	if isMark(c) {
+		t.putMark(c)
+		return
+	}
 	// TODO: update selection; see st.c:2450
 
 	if t.mode&ModeWrap != 0 && t.cur.State&cursorWrapNext != 0 {
@@ -143,6 +147,11 @@ func (t *State) parseEscStr(c rune) {
 }
 
 func (t *State) parseEscStrEnd(c rune) {
+	if c == '\033' && t.str.isTmuxPassthrough() {
+		t.str.put(c) // an ESC of the wrapped sequence, sent doubled
+		t.state = t.parseEscStr
+		return
+	}
 	if t.handleControlCodes(c) {
 		return
 	}

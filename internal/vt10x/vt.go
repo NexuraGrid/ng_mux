@@ -66,6 +66,7 @@ type TerminalInfo struct {
 	onScrollOut func(ln []Glyph)
 	onSync      func(on bool)
 	onClipboard func(text string)
+	onGraphics  func(cmd string)
 }
 
 // WithClipboardHook registers a hook called with the decoded text of each
@@ -74,6 +75,15 @@ type TerminalInfo struct {
 func WithClipboardHook(fn func(text string)) TerminalOption {
 	return func(info *TerminalInfo) {
 		info.onClipboard = fn
+	}
+}
+
+// WithGraphicsHook registers a hook called with each kitty graphics command
+// from the app, without its ESC _ G and ESC \. It runs inside Write with the
+// terminal locked.
+func WithGraphicsHook(fn func(cmd string)) TerminalOption {
+	return func(info *TerminalInfo) {
+		info.onGraphics = fn
 	}
 }
 
