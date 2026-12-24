@@ -27,6 +27,7 @@ const agentUsage = `ngmux agent - coding agents running in panes
                              shows the change and asks first, unless --yes
   ngmux agent uninstall claude|codex [--yes]
                              remove them again
+  ngmux agent hint           say which agents of this machine have no hooks yet
   ngmux agent list [--json]  list agents: state, quota used, where they are
   ngmux agent read NAME [--lines N]
                              print the last lines of the agent's pane (50)
@@ -93,6 +94,9 @@ func cmdAgent(ep ipc.Endpoint, args []string) error {
 		return nil
 	case "install", "uninstall":
 		return agentInstall(sub, args[1:], os.Stdin, os.Stdout)
+	case "hint":
+		agentHint(os.Stdout)
+		return nil
 	case "ask", "send":
 		return agentAsk(ep, sub, args[1:], os.Stdin, os.Getenv(paneEnv))
 	case "wait":
@@ -329,6 +333,32 @@ func agentInstall(sub string, args []string, in io.Reader, out io.Writer) error 
 	}
 	fmt.Fprintf(out, "It applies to %s sessions started from now on, inside ngmux panes.\n", kind)
 	return nil
+}
+
+// agentHint tells how to connect the agents found on this machine that are not
+// connected yet, and nothing if there are none. The installers and the update
+// end with it.
+func agentHint(out io.Writer) {
+	var lines []string
+	for _, kind := range []string{agenthook.Claude, agenthook.Codex} {
+		if _, err := exec.LookPath(kind); err != nil {
+			continue
+		}
+		if c, err := agenthook.Uninstall(kind, "ngmux"); err != nil || !c.Empty() {
+			continue // not a file ngmux can edit, or its hooks are there
+		}
+		line := "  ngmux agent install " + kind
+		if kind == agenthook.Codex {
+			line += "    then open codex and trust the hooks with /hooks"
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) == 0 {
+		return
+	}
+	fmt.Fprintln(out, "\nngmux can show what your coding agents are doing and let them share work.")
+	fmt.Fprintln(out, "To connect them, once (it shows the change and asks first):")
+	fmt.Fprintln(out, strings.Join(lines, "\n"))
 }
 
 // selfCommand is how a shell runs this program: by name if that finds it, so

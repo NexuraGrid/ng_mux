@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -89,5 +90,44 @@ func TestAgentInstallAsksFirst(t *testing.T) {
 	}
 	if err := agentInstall("install", nil, strings.NewReader(""), &out); err == nil {
 		t.Error("no error without an agent")
+	}
+}
+
+func TestAgentHint(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake agents are shell scripts")
+	}
+	bin, claude, codex := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("PATH", bin)
+	t.Setenv("CLAUDE_CONFIG_DIR", claude)
+	t.Setenv("CODEX_HOME", codex)
+	hint := func() string {
+		var out strings.Builder
+		agentHint(&out)
+		return out.String()
+	}
+	if got := hint(); got != "" {
+		t.Fatalf("no agents, but: %q", got)
+	}
+	for _, name := range []string{"claude", "codex"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := hint(); !strings.Contains(got, "ngmux agent install claude\n") || !strings.Contains(got, "ngmux agent install codex ") || !strings.Contains(got, "/hooks") {
+		t.Fatalf("both agents: %q", got)
+	}
+	if err := agentInstall("install", []string{"claude", "--yes"}, strings.NewReader(""), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if got := hint(); strings.Contains(got, "claude") || !strings.Contains(got, "install codex") {
+		t.Fatalf("claude is connected: %q", got)
+	}
+	// A file ngmux cannot edit: its install would fail.
+	if err := os.WriteFile(filepath.Join(codex, "hooks.json"), []byte("[]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := hint(); got != "" {
+		t.Fatalf("nothing to connect, but: %q", got)
 	}
 }
