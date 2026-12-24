@@ -34,7 +34,18 @@ func allow(t testing.TB, srv *Server, name, on string) {
 	}
 }
 
+// turn is what a hook does: it takes what there is and says that it passed it on.
 func turn(t testing.TB, srv *Server, fp *fakePane, name, args string) string {
+	t.Helper()
+	got := lostTurn(t, srv, fp, name, args)
+	if got != "" {
+		lostTurn(t, srv, fp, name, "--on got")
+	}
+	return got
+}
+
+// lostTurn is a hook that ends before it passes on what it got.
+func lostTurn(t testing.TB, srv *Server, fp *fakePane, name, args string) string {
 	t.Helper()
 	return exec(t, srv, fmt.Sprintf("agent turn --pane %d --session s-%s %s", fp.p.uid, name, args))
 }
@@ -450,4 +461,42 @@ func TestCancelPartOfAnEarlierTask(t *testing.T) {
 	}
 	wantTask(t, srv, 1, "done", "first done")
 	wantTask(t, srv, 3, "done", "second done")
+}
+
+func TestAnswerAndMessageLostOnTheWay(t *testing.T) {
+	srv, a, b := twoAgents(t)
+	ask(t, srv, a, "b", "x")
+	report(t, srv, a, "--session s-a --state working")
+	turn(t, srv, b, "b", "--on prompt --id 1")
+	turn(t, srv, b, "b", "--on stop --message fine")
+	exec(t, srv, fmt.Sprintf("agent send b --pane %d --text news", a.p.uid))
+	report(t, srv, b, "--session s-b --state working")
+
+	wantText(t, lostTurn(t, srv, a, "a", "--on stop"), "fine")
+	wantText(t, lostTurn(t, srv, b, "b", "--on stop"), "news")
+	if got := lostTurn(t, srv, a, "a", "--on stop") + lostTurn(t, srv, b, "b", "--on stop"); got != "" {
+		t.Fatalf("given again at once: %q", got)
+	}
+	srv.agentMu.Lock()
+	for _, task := range srv.tasks {
+		task.handed = task.handed.Add(-time.Hour)
+	}
+	srv.pumpMail()
+	srv.agentMu.Unlock()
+	wantText(t, turn(t, srv, a, "a", "--on stop"), "fine")
+	wantText(t, turn(t, srv, b, "b", "--on stop"), "news")
+	wantTask(t, srv, 2, "done", "")
+	if got := turn(t, srv, a, "a", "--on stop") + turn(t, srv, b, "b", "--on stop"); got != "" {
+		t.Fatalf("given twice: %q", got)
+	}
+}
+
+func TestAskSaysWhyItWaits(t *testing.T) {
+	srv, a, _ := twoAgents(t)
+	sess := srv.sessionByName("0")
+	sess.input([]byte("dear b"))
+	wantText(t, ask(t, srv, a, "b", "x"), "may hold text", "next prompt")
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	wantText(t, sess.message, "after your next prompt")
 }

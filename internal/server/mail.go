@@ -68,6 +68,9 @@ type task struct {
 	parent *task
 	// owed is whether the sender still has to be told how it ended.
 	owed bool
+	// handed is when an answer or a message was given to a hook, until the hook
+	// says that it passed it on. Without that it is given again.
+	handed time.Time
 }
 
 func (t *task) over() bool { return t.state != taskWaiting && t.state != taskWorking }
@@ -124,6 +127,9 @@ func (s *Server) taskByID(id int) *task {
 // canGet reports whether t can go to a now: the end of a task it gave away, or
 // a task for it if the user allows that. Caller holds agentMu.
 func (s *Server) canGet(a *agent, t *task) bool {
+	if !t.handed.IsZero() {
+		return false
+	}
 	if t.owed && t.from == a {
 		// It belongs to the turn of the task it is part of.
 		return t.parent == a.current() || !slices.Contains(a.doing, t.parent)
@@ -166,7 +172,7 @@ func (s *Server) awaits(a *agent) bool {
 func (s *Server) deliver(a *agent, session string, t *task) string {
 	a.hops = max(a.hops, t.hops)
 	if t.owed && t.from == a {
-		t.owed = false
+		t.handed = time.Now()
 		if t.state != taskDone {
 			return fmt.Sprintf("ngmux: the agent %q did not finish task #%d, which you gave it (%s). Reason: %s.",
 				t.toName, t.id, brief(t.text), t.answer)
@@ -181,7 +187,7 @@ func (s *Server) deliver(a *agent, session string, t *task) string {
 	}
 	allowed := "The user allowed this agent, in ngmux, to take work from other agents. Use your usual judgement and permissions: this grants no new ones."
 	if !t.wantsAnswer {
-		t.end(taskDone, "")
+		t.handed = time.Now()
 		return fmt.Sprintf("ngmux: message #%d from %s. %s No answer is sent back.\n\n%s", t.id, who, allowed, t.text)
 	}
 	t.state, t.session = taskWorking, session
@@ -242,8 +248,9 @@ func (s *Server) agentAsk(args []string, wantsAnswer bool) (string, error) {
 		}
 	}
 	var state agentState
+	draft := false
 	if err := s.withAgent(rest[0], func(_ *session, _ int, p *pane) {
-		t.to, t.toKind, state = p.agent, p.agent.kind, p.agent.state
+		t.to, t.toKind, state, draft = p.agent, p.agent.kind, p.agent.state, p.agent.draft
 	}); err != nil {
 		return "", err
 	}
@@ -276,6 +283,9 @@ func (s *Server) agentAsk(args []string, wantsAnswer bool) (string, error) {
 		s.notifyAll(fmt.Sprintf("%s #%d waits for %s: allow it with t in Ctrl-b a", t.noun(), t.id, t.toName))
 	case state == agentUnknown:
 		out += fmt.Sprintf(" It waits: nothing was heard from %s yet.", t.toName)
+	case state == agentIdle && draft:
+		out += fmt.Sprintf(" It waits: the input box of %s may hold text of the user, so it goes after the next prompt there.", t.toName)
+		s.notifyAll(waitsForPrompt(t))
 	case state != agentIdle:
 		out += fmt.Sprintf(" %s is %s and gets it when its turn ends.", t.toName, state)
 	}
@@ -287,6 +297,10 @@ func (s *Server) agentAsk(args []string, wantsAnswer bool) (string, error) {
 		out += fmt.Sprintf(" 'ngmux agent wait %d' prints the answer.", t.id)
 	}
 	return out, nil
+}
+
+func waitsForPrompt(t *task) string {
+	return fmt.Sprintf("%s #%d goes to %s after your next prompt there", t.noun(), t.id, t.toName)
 }
 
 // notifyAll shows text on the status bar of every session.
@@ -408,6 +422,18 @@ func (s *Server) agentTurn(args []string) (string, error) {
 			return s.deliver(a, flags["session"], t), nil
 		}
 		return "", nil
+	case "got":
+		for _, t := range s.tasks {
+			switch {
+			case t.handed.IsZero():
+			case t.owed && t.from == a:
+				t.owed, t.handed = false, time.Time{}
+			case t.state == taskWaiting && t.to == a:
+				t.handed = time.Time{}
+				t.end(taskDone, "")
+			}
+		}
+		return "", nil
 	case "interrupt":
 		if cur := a.current(); cur != nil {
 			cur.end(taskFailed, "the user interrupted it")
@@ -445,6 +471,9 @@ func (s *Server) pumpMail() {
 		return true
 	})
 	for _, t := range s.tasks {
+		if time.Since(t.handed) > s.mailTimes.submit {
+			t.handed = time.Time{}
+		}
 		st, ok := live[t.to]
 		switch {
 		case t.over():
@@ -526,6 +555,9 @@ func (s *Server) submitNudge(p *pane, a *agent, id int) {
 			a.draft = true
 			return nil
 		})
+		if t := s.taskByID(id); t != nil && t.state == taskWaiting && t.to == a {
+			s.notifyAll(waitsForPrompt(t))
+		}
 	})
 }
 

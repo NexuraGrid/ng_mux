@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -64,6 +65,10 @@ const paneEnv = "NGMUX_PANE"
 // hooks one second, and an agent must never wait for a stuck ngmux.
 const hookBudget = 700 * time.Millisecond
 
+// gotBudget is what a hook spends besides, once it gave something to the agent,
+// on saying so.
+const gotBudget = 250 * time.Millisecond
+
 // maxHookInput bounds what is read of a hook's input, which can hold a whole
 // file an agent is writing.
 const maxHookInput = 64 << 20
@@ -113,14 +118,18 @@ func agentHook(ep ipc.Endpoint, sub, kind string, in io.Reader, out io.Writer, p
 	if pane == "" {
 		return
 	}
-	query := func(cmd string, args []string) string {
-		reply, err := client.Query(ep, client.JoinArgs(append([]string{"agent", cmd, "--pane", pane}, args...)), hookBudget)
+	query := func(cmd string, args []string, limit time.Duration) string {
+		reply, err := client.Query(ep, client.JoinArgs(append([]string{"agent", cmd, "--pane", pane}, args...)), limit)
 		if err != nil {
 			return "" // also an older server, which knows no turns
 		}
 		return reply
 	}
-	answer := make(chan []byte, 1)
+	type answer struct {
+		output []byte
+		got    []string // tells the daemon that the agent has it
+	}
+	answers := make(chan answer, 1)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -130,30 +139,33 @@ func agentHook(ep ipc.Endpoint, sub, kind string, in io.Reader, out io.Writer, p
 		}
 		if sub == "statusline" {
 			if report := agenthook.Statusline(input); report != nil {
-				query("report", report)
+				query("report", report, hookBudget)
 			}
 			return
 		}
 		report := agenthook.Report(kind, input, os.Getenv)
+		if pid := codexPID(kind); pid > 0 && report != nil {
+			report = append(report, "--pid", strconv.Itoa(pid))
+		}
 		turn := agenthook.ReadTurn(kind, input, os.Getenv)
 		if turn != nil && turn.Ends {
 			i := slices.Index(report, "--state")
 			if i >= 0 && report[i+1] == "limited" {
 				turn.Fail(agenthook.NoQuota)
 			}
-			if text := query("turn", turn.Args); text != "" {
-				answer <- turn.Output(text)
+			if text := query("turn", turn.Args, hookBudget); text != "" {
+				answers <- answer{turn.Output(text), turn.Got()}
 				if i >= 0 {
 					report = slices.Delete(report, i, i+2) // it goes on working
 				}
 			}
 		}
 		if report != nil {
-			query("report", report)
+			query("report", report, hookBudget)
 		}
 		if turn != nil && !turn.Ends {
-			if text := query("turn", turn.Args); text != "" {
-				answer <- turn.Output(text)
+			if text := query("turn", turn.Args, hookBudget); text != "" {
+				answers <- answer{turn.Output(text), turn.Got()}
 			}
 		}
 	}()
@@ -162,10 +174,32 @@ func agentHook(ep ipc.Endpoint, sub, kind string, in io.Reader, out io.Writer, p
 	case <-time.After(hookBudget):
 	}
 	select {
-	case b := <-answer:
-		_, _ = out.Write(b)
+	case a := <-answers:
+		if _, err := out.Write(a.output); err == nil {
+			query("turn", a.got, gotBudget)
+		}
 	default:
 	}
+}
+
+// codexPID is the process of the Codex that runs this hook, 0 if not found.
+// Unlike Claude Code it does not tell, and without it nobody notices when it is
+// killed.
+func codexPID(kind string) int {
+	if kind != agenthook.Codex {
+		return 0
+	}
+	pid := os.Getppid()
+	for range 4 { // a shell or two may stand between
+		name, parent := processInfo(pid)
+		if strings.HasPrefix(name, "codex") {
+			return pid
+		}
+		if pid = parent; pid <= 1 {
+			break
+		}
+	}
+	return 0
 }
 
 // agentAsk is `ngmux agent ask|send NAME [TEXT]`. Without TEXT it is read from

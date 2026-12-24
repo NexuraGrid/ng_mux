@@ -193,6 +193,10 @@ func ReadTurn(kind string, input []byte, getenv func(string) string) *Turn {
 	return t
 }
 
+// Got is the arguments of `ngmux agent turn` that say the agent has what the
+// daemon gave for it.
+func (t *Turn) Got() []string { return []string{t.Args[0], t.Args[1], "--on", "got"} }
+
 // Output is what the hook prints so that the agent gets text.
 func (t *Turn) Output(text string) []byte {
 	var v any
