@@ -44,7 +44,10 @@ Working now:
   are not shown, and apps that ask whether images work get no answer, so some
   must be told: `TERM_PROGRAM=ghostty yazi`. ngmux recognizes the terminal by
   its environment; where that does not arrive (SSH), start it with
-  `NGMUX_GRAPHICS=1` (`0` turns images off)
+  `NGMUX_GRAPHICS=1` (`0` turns images off). Images need an ngmux **server** on
+  0.12.0 or later: with an older one, the Yazi command above garbles its whole
+  screen (see [Install](#install) for how to update). From the release after
+  0.19.0, nxgterm's tools profile sets `TERM_PROGRAM` for Yazi on Linux and macOS
 - **combining marks** (accents, emoji variation selectors) stay on their character
 - **config file** (`~/.config/ngmux/ngmux.conf`): custom prefix key, key
   bindings, history limit, default shell, status-bar colours
@@ -106,7 +109,10 @@ Prefer a package? `go install github.com/MauricioJC3/ng_mux/cmd/ngmux@latest`
 ngmux update
 ```
 
-`ngmux version` prints the installed version.
+This replaces the program, but a server that is already running stays on the
+old version. Run `ngmux kill-server` and start ngmux again to finish the
+update; that **closes every session**, so save your work first. `ngmux version`
+prints the installed version, not the running server's.
 
 ### Build from source
 
