@@ -98,6 +98,7 @@ type AgentInfo struct {
 	Kind       string `json:"kind,omitempty"`
 	Account    string `json:"account,omitempty"`
 	Role       string `json:"role,omitempty"`
+	Dir        string `json:"dir,omitempty"` // the folder it works in, if known
 	State      string `json:"state"`
 	Since      int64  `json:"since"`               // Unix seconds the state last changed
 	Usage      *int   `json:"usage,omitempty"`     // percent of the quota used, if known
@@ -109,6 +110,13 @@ type AgentInfo struct {
 	Accepts    bool   `json:"accepts_tasks"`     // the user lets other agents give it work
 	Waiting    int    `json:"waiting,omitempty"` // tasks it has not got yet
 	Task       int    `json:"task,omitempty"`    // the one it works on
+}
+
+// AgentPlaces is the reply to `agent places --json`: what a form to start an
+// agent offers.
+type AgentPlaces struct {
+	Dirs    []string `json:"dirs"`          // where panes are, the one the user looks at first
+	Accepts bool     `json:"accepts_tasks"` // new agents take work from others
 }
 
 // TaskInfo is what one agent asked another, in the reply to `agent tasks --json`

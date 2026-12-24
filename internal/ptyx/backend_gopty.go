@@ -43,3 +43,10 @@ func (g *goPtyBackend) kill() {
 		_ = g.cmd.Process.Kill()
 	}
 }
+
+func (g *goPtyBackend) pid() int {
+	if g.cmd == nil || g.cmd.Process == nil {
+		return 0
+	}
+	return g.cmd.Process.Pid
+}

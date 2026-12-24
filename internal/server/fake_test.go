@@ -316,10 +316,11 @@ type fakeFleet struct {
 }
 
 type fakePane struct {
-	id  layout.PaneID
-	pt  *fakePty
-	scr *fakeScreen
-	p   *pane
+	id   layout.PaneID
+	pt   *fakePty
+	scr  *fakeScreen
+	p    *pane
+	argv []string
 }
 
 func (ff *fakeFleet) factory() paneFactory {
@@ -330,7 +331,7 @@ func (ff *fakeFleet) factory() paneFactory {
 		p := &pane{id: id, pt: pt, vt: sc}
 		pt.queued = p.in.pending
 		ff.mu.Lock()
-		ff.panes = append(ff.panes, &fakePane{id: id, pt: pt, scr: sc, p: p})
+		ff.panes = append(ff.panes, &fakePane{id: id, pt: pt, scr: sc, p: p, argv: shell})
 		ff.mu.Unlock()
 		return p, nil
 	}
@@ -381,6 +382,7 @@ func newTestServerWith(t testing.TB, adjust func(*sessionOpts)) (*Server, *fakeF
 	}
 	adjust(&opts)
 	srv := newServer(ipc.Endpoint{Name: "test"}, 80, 24, nil, opts)
+	srv.findAgent = func(name string) (string, error) { return name, nil }
 	t.Cleanup(srv.shutdownAll)
 	return srv, ff
 }

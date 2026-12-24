@@ -98,7 +98,12 @@ func TestAgentPickerPopup(t *testing.T) {
 	check(a, 40, 23, "…")
 	a.sel = "docs"
 	check(a, 78, 4, "> 3 docs", "+2 more")
-	check(pickerWith(nil), 78, 23, "ngmux agent install claude")
+	check(pickerWith(nil), 78, 23, "press n", "ngmux agent install claude")
+	a.agents[0].Dir = "/src/api"
+	a.sel = "backend"
+	check(a, 78, 23, "0:0.0 api  /src/api")
+	a.agents[0].Dir = "/a/very/long/path/to/where/all/the/projects/are/kept/api-worktrees/fix-login"
+	check(a, 78, 23, "0:0.0 api  …", "/fix-login")
 	failed := &agentPicker{}
 	failed.refresh(func() ([]protocol.AgentInfo, error) { return nil, errors.New("older server") })
 	check(failed, 78, 23, "older server")

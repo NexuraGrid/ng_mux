@@ -62,6 +62,11 @@ type agent struct {
 
 	kind, account, role string
 
+	dir  string // the folder it works in, "" if unknown
+	repo string // the repository that is in, "" for none
+	// told is what it last heard about the agents next to it.
+	told string
+
 	// session is the agent's own session id, "" if it never said. It tells the
 	// agent of the pane from another one it started, which inherits NGMUX_PANE.
 	session string
@@ -301,7 +306,7 @@ func checkAgentName(name string) error {
 // other commands these repaint only what they change (see command.quiet).
 func cmdAgent(c *cmdCtx) (string, error) {
 	if len(c.args) == 0 {
-		return "", fmt.Errorf("agent needs a subcommand: list, read, focus, register, report, ask, send, tasks, task, wait or cancel")
+		return "", fmt.Errorf("agent needs a subcommand: list, new, read, focus, register, report, ask, send, tasks, task, wait or cancel")
 	}
 	args := c.args[1:]
 	switch c.args[0] {
@@ -311,6 +316,12 @@ func cmdAgent(c *cmdCtx) (string, error) {
 		return "", c.srv.agentReport(args)
 	case "list":
 		return c.srv.agentList(args)
+	case "new":
+		return c.srv.agentNew(args)
+	case "ended":
+		return "", c.srv.agentEnded(args)
+	case "places":
+		return c.srv.agentPlaces()
 	case "read":
 		return c.srv.agentRead(args)
 	case "focus":
@@ -416,7 +427,7 @@ func (s *Server) agentRegister(args []string) error {
 // agent, which takes the pane over, or from one that the pane's agent started.
 // It is the second as long as the process of the pane's agent runs.
 func (s *Server) agentReport(args []string) error {
-	flags, rest, err := agentArgs(args, "pane kind session pid state from for usage resets-at message", "")
+	flags, rest, err := agentArgs(args, "pane kind session pid state from for usage resets-at message dir", "")
 	if err != nil {
 		return err
 	}
@@ -458,6 +469,8 @@ func (s *Server) agentReport(args []string) error {
 		}
 	}
 	kind, sid := flags["kind"], flags["session"]
+	dir := printable(flags["dir"])
+	repo := repoOf(dir)
 
 	s.agentMu.Lock()
 	defer s.agentMu.Unlock()
@@ -483,6 +496,7 @@ func (s *Server) agentReport(args []string) error {
 		if other || restarted { // what the previous session left is not of this one
 			a.usage, a.resetsAt, a.lastMessage, a.pid = -1, 0, "", 0
 			a.draft, a.hops, a.nudge = false, 0, 0
+			a.dir, a.repo, a.told = "", "", ""
 			if kind != "" && kind != a.kind {
 				a.accepts = s.opts.agentTasks // the user allowed another program
 			}
@@ -498,6 +512,10 @@ func (s *Server) agentReport(args []string) error {
 		}
 		if pid != 0 {
 			a.pid = pid
+		}
+		// In a subfolder it still works on the same project.
+		if dir != "" && (repo == "" || repo != a.repo || !within(dir, a.dir)) {
+			a.dir, a.repo = dir, repo
 		}
 		if usage >= 0 {
 			a.usage, a.resetsAt = usage, resetsAt
@@ -549,7 +567,7 @@ func (s *Server) agentInfos() []protocol.AgentInfo {
 			return true
 		}
 		info := protocol.AgentInfo{
-			Pane: p.uid, Name: a.name, Kind: a.kind, Account: a.account, Role: a.role,
+			Pane: p.uid, Name: a.name, Kind: a.kind, Account: a.account, Role: a.role, Dir: a.dir,
 			State: string(a.state), Since: a.since.Unix(), ResetsAt: a.resetsAt,
 			Session: sess.name, Window: win, WindowName: p.win.name, Index: idx,
 		}
@@ -591,11 +609,11 @@ func (s *Server) agentList(args []string) (string, error) {
 	}
 	var b strings.Builder
 	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tSTATE\tFOR\tUSAGE\tKIND\tACCOUNT\tROLE\tPANE\tTASKS")
+	fmt.Fprintln(tw, "NAME\tSTATE\tFOR\tUSAGE\tKIND\tACCOUNT\tROLE\tPANE\tTASKS\tDIR")
 	for _, a := range infos {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s:%d.%d\t%s\n", a.Name, a.State,
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s:%d.%d\t%s\t%s\n", a.Name, a.State,
 			a.Age(time.Now()), a.UsageText(), dash(a.Kind), dash(a.Account), dash(a.Role),
-			a.Session, a.Window, a.Index, dash(a.TasksText()))
+			a.Session, a.Window, a.Index, dash(a.TasksText()), dash(a.Dir))
 	}
 	tw.Flush()
 	return strings.TrimRight(b.String(), "\n"), nil

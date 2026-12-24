@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/MauricioJC3/ng_mux/internal/client"
 	"github.com/MauricioJC3/ng_mux/internal/ipc"
+	"github.com/MauricioJC3/ng_mux/internal/launch"
 	"github.com/MauricioJC3/ng_mux/internal/protocol"
 	"github.com/MauricioJC3/ng_mux/internal/server"
 )
@@ -170,4 +172,85 @@ func TestProcessInfo(t *testing.T) {
 	if name, parent := processInfo(1<<31 - 2); name != "" || parent != 0 {
 		t.Fatalf("no such process: %q %d", name, parent)
 	}
+}
+
+func TestAgentNewCommand(t *testing.T) {
+	bin := t.TempDir()
+	for _, name := range []string{"claude", "codex"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexec cat\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ep, ask, pane := liveServer(t)
+	dir := t.TempDir()
+	repo := filepath.Join(dir, "api")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	for _, args := range [][]string{{"init", "-q", repo},
+		{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git: %v\n%s", err, out)
+		}
+	}
+	start := func(args ...string) (string, error) {
+		var out strings.Builder
+		err := agentNew(ep, args, &out, "")
+		return out.String(), err
+	}
+	copyOf := func(name string) string { return filepath.Join(dir, "api-worktrees", name) }
+
+	if out, err := start("--dir", repo, "--kind", "claude", "--role", "backend"); err != nil || !strings.Contains(out, "Started api (claude)") {
+		t.Fatalf("by folder: %q, %v", out, err)
+	}
+	if out, err := start("fix the login", "--dir", repo, "--kind", "codex", "--worktree"); err != nil || !strings.Contains(out, "Started fix-the-login (codex) in "+copyOf("fix-the-login")) {
+		t.Fatalf("by text: %q, %v", out, err)
+	}
+	if out, err := start("two", "do it", "--dir", repo, "--kind", "claude", "--worktree"); err != nil || !strings.Contains(out, copyOf("two")) {
+		t.Fatalf("by name and text: %q, %v", out, err)
+	}
+	for want, args := range map[string][]string{
+		"already exists": {"api", "--dir", repo, "--worktree"},
+		"cannot start":   {"x", "--dir", repo, "--kind", "vim", "--worktree"},
+		"no folder":      {"x", "--dir", "/no/such"},
+		"unknown option": {"x", "--wat"},
+		"needs a value":  {"x", "--dir"},
+		"git repository": {"x", "--dir", dir, "--worktree"},
+		"up to 32":       {strings.Repeat("x", 40), "--dir", repo, "--worktree"},
+	} {
+		if out, err := start(args...); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %q, %v, want %q", args, out, err, want)
+		}
+	}
+	// The daemon refused the last one: nothing of it may stay.
+	if _, err := os.Stat(copyOf(strings.Repeat("x", 40))); !os.IsNotExist(err) {
+		t.Errorf("a worktree was left behind: %v", err)
+	}
+	if out, err := exec.Command("git", "-C", repo, "branch", "--list", "x*").Output(); err != nil || len(out) != 0 {
+		t.Errorf("a branch was left behind: %q %v", out, err)
+	}
+
+	// Run by an agent that ngmux does not know, the text is not the user's.
+	t.Setenv("CLAUDECODE", "1")
+	if out, err := start("three", "do it", "--dir", repo, "--kind", "claude"); err != nil || !strings.Contains(out, "is for three") {
+		t.Errorf("from an unknown agent: %q, %v", out, err)
+	}
+	t.Setenv("CLAUDECODE", "")
+
+	// The hooks say where the agent of the pane works.
+	agentHook(ep, "hook", "claude", strings.NewReader(`{"hook_event_name":"SessionStart","session_id":"s","cwd":"/src/web"}`), io.Discard, pane)
+	if got := ask("agent list"); !strings.Contains(got, "/src/web") {
+		t.Fatalf("no folder in:\n%s", got)
+	}
+}
+
+// TestMain makes this test binary do what the daemon starts it for: it opens the
+// panes of agents with its own executable, and must not run the tests there.
+func TestMain(m *testing.M) {
+	if len(os.Args) == 4 && os.Args[1] == "agent" && os.Args[2] == "run" {
+		if err := launch.Run(os.Args[3], func() {}); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	os.Exit(m.Run())
 }

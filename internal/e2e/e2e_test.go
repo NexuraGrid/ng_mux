@@ -737,6 +737,7 @@ func TestPanePixelSizeEndToEnd(t *testing.T) {
 // TestMain lets the test binary double as the program that prints the size of
 // a cell, as seen from inside a pane.
 func TestMain(m *testing.M) {
+	runAsPane()
 	if os.Getenv("NGMUX_E2E_WINSIZE") != "" {
 		ws, err := pty.GetsizeFull(os.Stdin)
 		if err != nil {

@@ -194,11 +194,18 @@ func (s *session) paneOutput() {
 // button all go through here. Caller holds mu (except during newSession, where
 // the session is not yet shared).
 func (s *session) spawnWindow(cols, rows int) (*window, error) {
-	w, err := newWindow(s.nextWin(), s.defaultWindowName(), s.nextPane(), cols, rows,
-		s.shellArgv(), s.opts.historyLimit, s.opts.newPane, s.opts.logf)
+	return s.spawnWindowWith(s.defaultWindowName(), s.shellArgv(), cols, rows)
+}
+
+// spawnWindowWith is spawnWindow with a name and the program of its first pane.
+// Those split off later run the shell.
+func (s *session) spawnWindowWith(name string, argv []string, cols, rows int) (*window, error) {
+	w, err := newWindow(s.nextWin(), name, s.nextPane(), cols, rows,
+		argv, s.opts.historyLimit, s.opts.newPane, s.opts.logf)
 	if err != nil {
 		return nil, err
 	}
+	w.shell = s.shellArgv()
 	w.titles = s.opts.paneTitles
 	for _, p := range w.panes {
 		go p.pump(s.reportExit)

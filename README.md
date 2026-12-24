@@ -18,7 +18,8 @@ just kills the client — the daemon and your shells keep running.
 Working now:
 
 - **coding agents**: see which Claude Code or Codex is working and which one
-  waits for you, jump to it, and let them give each other tasks (see
+  waits for you, jump to it, start more of them in any project or in a copy of
+  the same one, and let them give each other tasks (see
   [Coding agents](#coding-agents))
 - background daemon, auto-spawned on first `ngmux`
 - **multiple sessions**, each with **multiple windows**, each a tree of panes
@@ -127,7 +128,7 @@ ngmux agent install claude   # shows the change and asks first
 ngmux agent install codex    # then open codex and trust the hooks with /hooks
 ```
 
-Then start them inside ngmux and press `Ctrl-b a` to see them all. To let one
+Then press `Ctrl-b a` to see them all, and `n` there to start one. To let one
 take work from the others, press `t` on it there. More in
 [Coding agents](#coding-agents).
 
@@ -208,7 +209,7 @@ Prefix is **Ctrl-b** (same as tmux).
 | `Ctrl-b $`      | rename session (asks for the name) |
 | `Ctrl-b (` / `)`| previous / next session    |
 | `Ctrl-b m`      | session cheat-sheet (new / attach / list) |
-| `Ctrl-b a`      | coding agents: state, and jump to one (see [Coding agents](#coding-agents)) |
+| `Ctrl-b a`      | coding agents: state, jump to one, start one with `n` (see [Coding agents](#coding-agents)) |
 | `Ctrl-b [`      | enter copy-mode (scrollback) |
 | `Ctrl-b ]`      | paste the paste buffer     |
 | `Ctrl-b :`      | command prompt             |
@@ -322,6 +323,37 @@ ngmux agent read claude --last    # its answer at the end of its last turn
 ngmux agent register api --role backend   # inside a pane: give it a name
 ```
 
+#### Start an agent
+
+Press `Ctrl-b a`, then `n`. The form has everything filled in, so `Enter` is
+enough; change what you want with the arrows:
+
+- **Project**: the folder you are in. `←` `→` go through the other projects next
+  to it, and typing part of a name or a path finds one. For an API and its web
+  page, start one agent in each.
+- **What to do**: the first thing to tell it. It can stay empty.
+- **Own copy**: a git worktree on a new branch, in `<project>-worktrees` next to
+  the project, so two agents on one repository do not write over each other.
+  It is on by default when another agent already works in that repository.
+- **Takes tasks**: whether other agents may give it work (see below).
+
+ngmux names the agent, its window and its branch after the task or the project.
+When the agent ends, its window stays as a shell in that folder.
+
+You can also ask an agent for it in your own words ("start another agent in
+~/src/web and have it build the login page"), or use the command:
+
+```sh
+ngmux agent new                                  # here, with every default
+ngmux agent new ui --dir ~/src/web --role frontend
+ngmux agent new --worktree "fix the login page"  # branch fix-the-login-page
+```
+
+A copy starts from the last commit: what you have not committed, and ignored
+files such as `.env` or `node_modules`, are not in it. ngmux does not merge or
+delete it. Once you have merged the branch, run `git worktree remove FOLDER`. The
+first time in a folder, Claude Code and Codex may ask whether you trust it.
+
 #### Agents that work together
 
 Tell an agent to share its work, in your own words ("ask codex to review this"),
@@ -350,7 +382,11 @@ mistakes, not a program set on fooling ngmux: it runs as your user.
 - An agent keeps its own permissions. Think twice before allowing one that runs
   without asking: it will act on what the others tell it.
 - With the hooks installed, each session starts with a short note that tells the
-  agent its name here and how to ask others.
+  agent its name here, which others run, with their role and folder, and how to
+  ask them. It also asks it to tell the others when it changes something they
+  rely on, such as an API. When agents come or go, it hears with your next prompt.
+- An agent can start another one, but what it wants from it is a task like any
+  other: it waits until you allow it.
 - After 20 tasks in a row without a prompt of yours, agents must ask you first.
 - Codex cannot reach ngmux from its sandbox, so it asks you before it gives
   work to others. Receiving and answering need nothing.

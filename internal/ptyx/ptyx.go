@@ -43,6 +43,8 @@ type backend interface {
 	// wait blocks until the child process exits and returns its exit error
 	// (nil on a clean exit).
 	wait() error
+	// pid is the child's process id, 0 if unknown.
+	pid() int
 	// kill best-effort terminates the child. Close then releases the pty.
 	kill()
 }
@@ -54,6 +56,12 @@ type Pane struct {
 	closeOnce sync.Once
 	exited    chan struct{} // closed once the child has been reaped
 	waitErr   error         // result of b.wait; read only after exited is closed
+}
+
+// Shell is the program, with its arguments, that Start runs by default.
+func Shell() []string {
+	sh := DefaultShell()
+	return append([]string{sh}, defaultShellArgs(sh)...)
 }
 
 // Start opens a pty and launches the configured program on it.
@@ -73,8 +81,8 @@ func Start(cfg Config) (*Pane, error) {
 	prog := cfg.Prog
 	var args []string
 	if prog == "" {
-		prog = DefaultShell()
-		args = defaultShellArgs(prog)
+		shell := Shell()
+		prog, args = shell[0], shell[1:]
 	} else {
 		args = cfg.Args
 	}
@@ -124,6 +132,9 @@ func (p *Pane) Resize(cols, rows, xpx, ypx int) error {
 	}
 	return p.b.Resize(cols, rows, xpx, ypx)
 }
+
+// Pid is the child's process id, 0 if unknown.
+func (p *Pane) Pid() int { return p.b.pid() }
 
 // Wait blocks until the child process has exited and been reaped, returning the
 // child's exit error (nil on a clean exit).

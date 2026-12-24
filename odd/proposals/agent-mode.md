@@ -226,7 +226,7 @@ Each one is useful by itself.
 | 1. See | `NGMUX_PANE`, register, report, list, read, status markers, agents popup with jump-to-pane, Claude and Codex adapters | Two agents show the correct state while panes are moved, through a permission prompt and an interrupt |
 | 2. Talk | Inbox, send, wait, delegate, tasks, message cap | A delegates to B and is told when B finishes; nothing is typed into a blocked pane |
 | 3. Hand off | Tasks saved to disk, checkpoints, both triggers, successor choice, epochs, caps, pause | Simulated 85 % and `rate_limit` events each move a task exactly once, and a returning owner is rejected |
-| 4. Comfort | More adapters, worktree help | Defined when phase 3 is in use |
+| 4. Comfort | More adapters, worktree help (starting agents and worktrees came first: `odd/tasks/agent-new.md`) | Defined when phase 3 is in use |
 
 Handoff tests use a fake agent that emits the events, so no real quota is spent.
 
