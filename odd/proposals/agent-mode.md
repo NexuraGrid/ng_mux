@@ -1,6 +1,6 @@
 # Proposal: agent mode for ngmux
 
-Status: proposal, nothing implemented. Written 2026-12-23.
+Status: proposal, no product code. Written 2026-12-23, revised 2026-12-24 with the phase 0 results (`odd/tasks/agent-signals.md`).
 When a phase starts, it gets its own `odd/tasks/<feature>.md`.
 
 ## Idea
@@ -44,7 +44,7 @@ Everything else below is a proposal.
 | Reading a pane | The emulator has `Snapshot` and `Freeze` | No command exposes them |
 | Waiting | None | `exec` is one request and one reply |
 | Command arguments | One text line, split by `tokenize` | Unsuitable for multi-line message bodies |
-| Side effects | Every CLI command calls `resetAllClients` | Frequent status reports would force full repaints |
+| Side effects | Every CLI command calls `resetAllClients` | Frequent status reports would force full repaints. Agent commands need their own path that repaints only when the visible state changed |
 | Transport security | Socket or pipe limited to the current user | Any process of that user can send any command |
 
 ## Design
@@ -71,15 +71,20 @@ Everything else below is a proposal.
 
 State comes from hooks calling `ngmux agent report`. Reading the screen to guess state is a later fallback for agents without hooks; it breaks whenever their UI changes. A guessed state must never trigger a handoff.
 
+- An interrupted turn does not fire `Stop`. Adapters must also report the interrupt, or the agent stays `working` forever.
+- `blocked` comes from the permission request itself. Claude Code's `permission_prompt` notification arrived 6 s later, long enough to type into the prompt.
+- After an interrupt, Claude Code put the cancelled prompt back in its input box, and text typed next was appended to it. Idle does not mean the input box is empty.
+
 ### 3. Messages
 
 Each agent has an inbox in the daemon. A message has an id, sender, recipient, kind (`message`, `task`, `handoff`, `system`), optional task id and body.
 
 - Bodies travel in a new structured protocol message, not in the `exec` text line.
 - **Recipient busy:** the message waits. Claude Code can receive it at the end of the turn through its `Stop` hook, which can keep the agent going with a reason.
-- **Recipient idle:** ngmux pastes a short fixed prompt, "You have N ngmux messages, run `ngmux agent inbox`". The body is never typed into the terminal.
+- **Recipient idle, with a wake-up channel:** use it and type nothing. In Claude Code, a `Stop` hook with `asyncRewake` waits for a message and exits with code 2; this woke an idle session. The waiter must not outlive its session, only one may exist per agent, and its timeout must be renewed.
+- **Recipient idle, without one:** ngmux pastes a short fixed prompt, "You have N ngmux messages, run `ngmux agent inbox`". The body is never typed into the terminal.
 - **Recipient blocked:** nothing is typed, because the keys could answer a permission prompt. The message waits.
-- The person may be typing in that pane: do not paste over an unfinished input. How to detect this reliably is open (Q4).
+- The person may be typing in that pane: do not paste over an unfinished input. How to detect this reliably is open (Q4), but it only matters for agents without a wake-up channel.
 
 ### 4. Tasks
 
@@ -99,8 +104,10 @@ Delegating creates a task for another agent. The delegator gets a message when i
 **Trigger B, the limit was already hit.**
 
 1. A hook reports the limit. ngmux marks the agent `limited`.
-2. That agent can no longer write anything, so ngmux assembles the handoff from what it already has: task description, latest checkpoint, last assistant message if the hook supplied it, branch and `git status`, and the last lines of the pane.
+2. That agent can no longer write anything, so ngmux assembles the handoff from what it already has: task description, latest checkpoint, the last assistant message saved from an earlier `Stop`, branch and `git status`, and the last lines of the pane.
 3. The successor receives it marked **incomplete**, with the instruction to inspect the working tree before continuing.
+
+The message in `StopFailure` is the error text, not the agent's work, so ngmux must save the last assistant message on **every** `Stop`. That is the minimum checkpoint, at no cost to the agent.
 
 Trigger B is only as good as the last checkpoint, so agents should save one after each meaningful step, not only near the limit.
 
@@ -110,7 +117,8 @@ Trigger B is only as good as the last checkpoint, so agents should save one afte
 
 - commands carrying an old epoch are rejected;
 - a returning agent is told that its task moved, before it continues;
-- this is cooperative: ngmux cannot stop a process from editing files. If the old agent goes back to `working`, ngmux warns the user.
+- where the agent supports it, the adapter refuses tools for a task the agent no longer owns. A `PreToolUse` hook that denies was confirmed to stop a file write in Claude Code. It must cover shell commands as well as edit tools;
+- elsewhere this is cooperative: ngmux cannot stop a process from editing files. If the old agent goes back to `working`, ngmux warns the user.
 
 **Limits on automation.**
 
@@ -158,22 +166,32 @@ set agent-fallback backend,codex-1,opencode-1
 
 Each agent kind has a small adapter that translates its hooks into `ngmux agent report`. The core knows nothing about specific vendors. Installing one edits the user's agent configuration, so it must be an explicit command that shows the change and preserves existing hooks.
 
-| Signal | Claude Code | Codex CLI | OpenCode |
+Versions tested: Claude Code 2.1.358, Codex CLI 0.178.0, OpenCode 1.19.6. **Seen** means observed in a live run, **history** means found in a real past session file, **docs** means documented only.
+
+| Signal | Claude Code | Codex CLI | OpenCode (plugin events) |
 |---|---|---|---|
-| Working | `UserPromptSubmit` | `UserPromptSubmit` | To verify |
-| Blocked | `Notification`: `permission_prompt`, `agent_needs_input` | `PermissionRequest` | To verify |
-| Idle | `Stop` | `Stop` or `notify`: `agent-turn-complete` | To verify |
-| Usage before the limit | Statusline JSON: `rate_limits.*.used_percentage`, `resets_at` | Not found | Not found |
-| Limit hit | `StopFailure` with `rate_limit` | Not found | Not found |
+| Working | `UserPromptSubmit` (seen) | `UserPromptSubmit` (seen) | `session.status` `busy` (seen) |
+| Blocked | `PermissionRequest` (seen) | `PermissionRequest` (seen) | `permission.asked` (seen) |
+| Idle | `Stop` (seen) | `Stop` (seen) | `session.idle` (seen) |
+| Interrupted | `Interrupt` (seen) | `Interrupt` (seen) | `session.error` `MessageAbortedError`, then `session.idle` (seen) |
+| Last answer | `Stop.last_assistant_message` (seen) | `Stop.last_assistant_message` (seen) | Not checked |
+| Usage before the limit | Statusline `rate_limits` (seen) | `token_count.rate_limits` in the session file (seen) | Not found |
+| Limit hit | `StopFailure` `rate_limit` (docs) | Session file: usage at 100 and `rate_limit_reached_type` (history) | `session.status` `retry` or `session.error`, to be checked |
+| Wake when idle | `asyncRewake` (seen) | `codex queue` (exists, not tested) | Server API `prompt_async` (seen on a headless server, not on an open TUI) |
+| Refuse a tool | `PreToolUse` deny (seen) | Not checked | Not checked |
+
+All three passed `NGMUX_PANE` from the environment to their hooks or plugin.
 
 Caveats:
 
-- Claude Code sends `rate_limits` only to subscription users (or behind a gateway with spend limits), after the first response, and either window may be missing.
+- Claude Code sends `rate_limits` only to subscription users (or behind a gateway with spend limits), after the first response, and either window may be missing. The value moved up and down by one point between reports, so the threshold needs to fire once per window, not on every crossing.
 - The statusline is a user-configured command, so the adapter must wrap it, not replace it.
+- The Codex session file is an internal format, not a documented contract. Its path arrives in the hooks as `transcript_path`. A format change must degrade to "usage unknown", never to a wrong handoff. The report that names the reached limit had null usage windows, so the last known reset time must be kept.
+- Codex runs a new or changed hook only after the user trusts it, so installing or updating the adapter needs that step.
+- Codex gives `Interrupt` hooks 1 second by default and 3 at most: `ngmux agent report` must return quickly even if the daemon is busy or gone.
 - `StopFailure` cannot influence the agent; it can only notify. That is enough here.
-- This comes from reading documentation, partly through summaries. Nothing was tested. Check it against the installed versions before building.
 
-So today only Claude Code has documented signals for **both** automatic triggers. Codex and OpenCode can still be successors, and can hand off by running the command themselves.
+So Claude Code and Codex can both feed the **two** automatic triggers. OpenCode can be a successor and can hand off by running the command itself.
 
 ### 9. Security
 
@@ -204,11 +222,11 @@ Each one is useful by itself.
 
 | Phase | Delivers | Finished when |
 |---|---|---|
-| 0. Signal check | Recorded real hook payloads from each agent; no product code | Each table cell above is confirmed or marked impossible |
-| 1. See | `NGMUX_PANE`, register, report, list, read, status markers, Claude adapter | Two agents show the correct state while panes are moved |
+| 0. Signal check (run 2026-12-24) | Recorded real hook payloads from each agent; no product code | Main signals confirmed; the cells still open are listed in `odd/tasks/agent-signals.md` |
+| 1. See | `NGMUX_PANE`, register, report, list, read, status markers, agents popup with jump-to-pane, Claude and Codex adapters | Two agents show the correct state while panes are moved, through a permission prompt and an interrupt |
 | 2. Talk | Inbox, send, wait, delegate, tasks, message cap | A delegates to B and is told when B finishes; nothing is typed into a blocked pane |
-| 3. Hand off | Checkpoints, both triggers, successor choice, epochs, caps, pause | Simulated 85 % and `rate_limit` events each move a task exactly once, and a returning owner is rejected |
-| 4. Comfort | Agents popup, more adapters, saved state, worktree help | Defined when phase 3 is in use |
+| 3. Hand off | Tasks saved to disk, checkpoints, both triggers, successor choice, epochs, caps, pause | Simulated 85 % and `rate_limit` events each move a task exactly once, and a returning owner is rejected |
+| 4. Comfort | More adapters, worktree help | Defined when phase 3 is in use |
 
 Handoff tests use a fake agent that emits the events, so no real quota is spent.
 
@@ -218,16 +236,16 @@ High-risk areas: protocol changes and client/daemon version mismatch, concurrenc
 
 | # | Question | Recommendation |
 |---|---|---|
-| Q1 | Which agents and accounts must phase 3 support first? | Claude Code hands off, Codex receives |
+| Q1 | Which agents and accounts must phase 3 support first? | Claude Code and Codex, in both directions; both expose usage |
 | Q2 | When the quota resets, does the task return to the original agent? | No, it stays with the successor |
-| Q3 | Must tasks survive a daemon restart? | Not in phases 1-2; decide before phase 3 |
-| Q4 | How to tell that the user is typing in an idle pane? | Prototype in phase 2; fall back to a visible notice instead of pasting |
+| Q3 | Must tasks survive a daemon restart? | Not in phases 1-2. Yes from phase 3: `kill-server` is part of updating. Share the state file with `session-restore` (planned on its own branch) |
+| Q4 | How to tell that the user is typing in an idle pane? | Avoid the problem with a wake-up channel (Claude Code). For the rest, show a visible notice instead of pasting |
 | Q5 | Is 85 % right? | Start there, configurable; adjust with real use |
 
 ## Sources
 
 - Claude Code [hooks](https://code.claude.com/docs/en/hooks) and [statusline](https://code.claude.com/docs/en/statusline)
 - Codex [hooks](https://learn.chatgpt.com/docs/hooks) and [advanced configuration](https://learn.chatgpt.com/docs/config-file/config-advanced)
-- OpenCode [plugins](https://opencode.ai/docs/plugins/) (event names were not found there)
+- OpenCode [plugins](https://opencode.ai/docs/plugins/) (event names were taken from its SDK types and a live run)
 - Herdr [socket API](https://herdr.dev/docs/socket-api)
 - [Orca](https://github.com/stablyai/orca)
