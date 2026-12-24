@@ -3,6 +3,7 @@
 package ipc
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -97,6 +98,9 @@ func Dial(e Endpoint) (net.Conn, error) {
 	if err != nil {
 		if _, statErr := os.Stat(path); os.IsNotExist(statErr) {
 			return nil, ErrNoServer
+		}
+		if errors.Is(err, os.ErrPermission) {
+			return nil, errors.New("ngmux's socket is out of reach: in a sandbox, run this outside it")
 		}
 		// Socket file exists but nobody answered: stale.
 		return nil, ErrNoServer

@@ -29,9 +29,9 @@ func TestAgentHookNeverHangs(t *testing.T) {
 	r, w := io.Pipe()
 	defer w.Close()
 	start := time.Now()
-	agentHook(ipc.Endpoint{Name: "no-such-server"}, "hook", "codex", r, "1")
+	agentHook(ipc.Endpoint{Name: "no-such-server"}, "hook", "codex", r, io.Discard, "1")
 	agentHook(ipc.Endpoint{Name: "no-such-server"}, "hook", "codex",
-		strings.NewReader(`{"hook_event_name":"Interrupt"}`), "1")
+		strings.NewReader(`{"hook_event_name":"Interrupt"}`), io.Discard, "1")
 	if d := time.Since(start); d > hookBudget+500*time.Millisecond {
 		t.Fatalf("took %v", d)
 	}

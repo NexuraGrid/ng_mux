@@ -546,7 +546,9 @@ func forwardInput(br *inReader, out *lockedWriter, term *os.File, pc *protocol.C
 				pc.Write(protocol.Message{Type: protocol.TypeRefresh})
 			case cmd == agentsKey && km.binds[string(rune(agentsKey))] == "":
 				overlay.Store(true)
-				name, err := pickAgent(br, out, term, pal, agents)
+				name, err := pickAgent(br, out, term, pal, agents, func(line string) {
+					pc.Write(protocol.Message{Type: protocol.TypeExec, Name: line})
+				})
 				overlay.Store(false)
 				pc.Write(protocol.Message{Type: protocol.TypeRefresh})
 				if err != nil {

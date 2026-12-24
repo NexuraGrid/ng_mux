@@ -50,6 +50,9 @@ type agentPicker struct {
 	agents []protocol.AgentInfo
 	err    error
 	sel    string
+	// toggled is whether the last key changed if the selected agent takes work
+	// from others.
+	toggled bool
 }
 
 func (a *agentPicker) refresh(list agentLister) {
@@ -74,6 +77,7 @@ func (a *agentPicker) index() int {
 
 // key applies one key. done closes the panel; pick is the agent to jump to.
 func (a *agentPicker) key(k string) (pick string, done bool) {
+	a.toggled = false
 	move := func(d int) {
 		if n := len(a.agents); n > 0 {
 			a.sel = a.agents[(a.index()+d+n)%n].Name
@@ -93,6 +97,11 @@ func (a *agentPicker) key(k string) (pick string, done bool) {
 		if i := int(k[0] - '1'); i < len(a.agents) {
 			return a.agents[i].Name, true
 		}
+	case k == "t":
+		if i := a.index(); i >= 0 {
+			a.agents[i].Accepts = !a.agents[i].Accepts
+			a.toggled = true
+		}
 	case strings.HasPrefix(k, "\x1b[<"): // the mouse moved: not a key
 	default:
 		return "", true
@@ -100,10 +109,18 @@ func (a *agentPicker) key(k string) (pick string, done bool) {
 	return "", false
 }
 
+// tasksText is the column on tasks, with the gap to the next one.
+func tasksText(ag protocol.AgentInfo) string {
+	if s := ag.TasksText(); s != "" {
+		return "tasks " + s + "  "
+	}
+	return ""
+}
+
 // popup lays the panel out for a terminal area of maxW x maxH. When not all
 // agents fit, the ones around the selected one are shown.
 func (a *agentPicker) popup(now time.Time, maxW, maxH int) (popup, bool) {
-	p := popup{title: "agents", footer: "Enter go to pane · Esc close"}
+	p := popup{title: "agents", footer: "Enter go · t take tasks from agents · Esc close"}
 	var rows []popupRow
 	switch {
 	case a.err != nil:
@@ -115,11 +132,12 @@ func (a *agentPicker) popup(now time.Time, maxW, maxH int) (popup, bool) {
 			{kind: rowSpan, text: "  ngmux agent install codex"},
 		}
 	default:
-		var w struct{ state, age, usage int }
+		var w struct{ state, age, usage, tasks int }
 		for _, ag := range a.agents {
 			w.state = max(w.state, len(ag.State))
 			w.age = max(w.age, len(ag.Age(now)))
 			w.usage = max(w.usage, len(ag.UsageText()))
+			w.tasks = max(w.tasks, len(tasksText(ag)))
 		}
 		room := maxH - 2
 		if len(a.agents) > room {
@@ -137,8 +155,8 @@ func (a *agentPicker) popup(now time.Time, maxW, maxH int) (popup, bool) {
 			}
 			rows = append(rows, popupRow{
 				key: fmt.Sprintf("%s%d %s", cursor, lo+i+1, ag.Name),
-				text: fmt.Sprintf("%-*s %*s  %*s  %s:%d.%d %s", w.state, ag.State, w.age, ag.Age(now),
-					w.usage, ag.UsageText(), ag.Session, ag.Window, ag.Index, ag.WindowName),
+				text: fmt.Sprintf("%-*s %*s  %*s  %-*s%s:%d.%d %s", w.state, ag.State, w.age, ag.Age(now),
+					w.usage, ag.UsageText(), w.tasks, tasksText(ag), ag.Session, ag.Window, ag.Index, ag.WindowName),
 			})
 		}
 		if hidden := len(a.agents) - (hi - lo); hidden > 0 {
@@ -168,8 +186,9 @@ func (a *agentPicker) popup(now time.Time, maxW, maxH int) (popup, bool) {
 
 // pickAgent shows the agents panel, kept up to date, until a key closes it. It
 // returns the agent the user wants to go to, "" for none. The caller holds the
-// server's frames back meanwhile and refreshes the screen afterwards.
-func pickAgent(br *inReader, out *lockedWriter, term *os.File, pal *theme.Palette, list agentLister) (string, error) {
+// server's frames back meanwhile and refreshes the screen afterwards. exec runs
+// a command as the attached client, which is how the daemon knows the user.
+func pickAgent(br *inReader, out *lockedWriter, term *os.File, pal *theme.Palette, list agentLister, exec func(line string)) (string, error) {
 	var a agentPicker
 	erase := func(*strings.Builder) {}
 	draw := func() bool {
@@ -227,6 +246,11 @@ func pickAgent(br *inReader, out *lockedWriter, term *os.File, pal *theme.Palett
 		pick, done := a.key(key)
 		if done {
 			return pick, nil
+		}
+		if a.toggled {
+			ag := a.agents[a.index()]
+			exec(fmt.Sprintf("agent allow %s %s", ag.Name, map[bool]string{true: "on", false: "off"}[ag.Accepts]))
+			next = time.Now().Add(agentsRefresh)
 		}
 		if !draw() {
 			return "", nil

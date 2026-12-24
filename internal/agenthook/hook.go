@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -28,6 +29,8 @@ type event struct {
 	Error       string `json:"error"`
 	LastMessage string `json:"last_assistant_message"`
 	Transcript  string `json:"transcript_path"`
+	Prompt      string `json:"prompt"`
+	StopActive  bool   `json:"stop_hook_active"`
 }
 
 // Report turns the input of a hook into the arguments of `ngmux agent report`.
@@ -49,24 +52,9 @@ func Report(kind string, input []byte, getenv func(string) string) []string {
 		tool = ev.Subagent + "/" + tool
 	}
 
-	// Agents mark the environment of what they run. Codex adds nothing to that
-	// of its hooks, so there any mark is another agent's.
-	if t := getenv("CODEX_THREAD_ID"); t != "" && t != ev.Session {
+	args := identity(kind, ev, getenv)
+	if args == nil {
 		return nil
-	}
-	if kind == Codex && getenv("CLAUDECODE") != "" {
-		return nil
-	}
-	args := []string{"--kind", kind}
-	if ev.Session != "" {
-		args = append(args, "--session", ev.Session)
-	}
-	if kind == Claude {
-		// Claude Code marks its own hooks as well, so one started by another
-		// looks the same. The daemon tells them apart by their process.
-		if pid, err := strconv.Atoi(getenv("CLAUDE_PID")); err == nil && pid > 0 {
-			args = append(args, "--pid", strconv.Itoa(pid))
-		}
 	}
 	add := func(more ...string) { args = append(args, more...) }
 
@@ -112,6 +100,100 @@ func Report(kind string, input []byte, getenv func(string) string) []string {
 		return nil
 	}
 	return args
+}
+
+// identity is the arguments that say which agent speaks, nil if it is one that
+// another agent started.
+func identity(kind string, ev event, getenv func(string) string) []string {
+	// Agents mark the environment of what they run. Codex adds nothing to that
+	// of its hooks, so there any mark is another agent's.
+	if t := getenv("CODEX_THREAD_ID"); t != "" && t != ev.Session {
+		return nil
+	}
+	if kind == Codex && getenv("CLAUDECODE") != "" {
+		return nil
+	}
+	args := []string{"--kind", kind}
+	if ev.Session != "" {
+		args = append(args, "--session", ev.Session)
+	}
+	if kind == Claude {
+		// Claude Code marks its own hooks as well, so one started by another
+		// looks the same. The daemon tells them apart by their process.
+		if pid, err := strconv.Atoi(getenv("CLAUDE_PID")); err == nil && pid > 0 {
+			args = append(args, "--pid", strconv.Itoa(pid))
+		}
+	}
+	return args
+}
+
+// Turn is a hook where a turn starts or ends: the daemon may have something
+// for the agent then, which the hook's output gives it.
+type Turn struct {
+	// Args are those of `ngmux agent turn`.
+	Args []string
+	// Ends is whether the turn is over. The daemon must hear of that before the
+	// report that the agent is idle.
+	Ends bool
+
+	event string
+}
+
+// typedLine is what the daemon types into an idle agent.
+var typedLine = regexp.MustCompile(`^\s*ngmux: [^\n]*#(\d+)`)
+
+// ReadTurn returns the turn a hook's input tells of, nil for none.
+func ReadTurn(kind string, input []byte, getenv func(string) string) *Turn {
+	var ev event
+	if json.Unmarshal(input, &ev) != nil || ev.Subagent != "" || ev.Session == "" ||
+		identity(kind, ev, getenv) == nil {
+		return nil
+	}
+	t := &Turn{event: ev.Name, Args: []string{"--session", ev.Session}}
+	add := func(more ...string) { t.Args = append(t.Args, more...) }
+	switch ev.Name {
+	case "SessionStart":
+		if ev.Source == "compact" {
+			return nil
+		}
+		add("--on", "start")
+	case "UserPromptSubmit":
+		add("--on", "prompt")
+		if m := typedLine.FindStringSubmatch(ev.Prompt); m != nil {
+			add("--id", m[1])
+		}
+	case "Stop":
+		t.Ends = true
+		add("--on", "stop", "--message", clip(ev.LastMessage, maxMessage))
+		if ev.StopActive {
+			add("--again")
+		}
+	case "StopFailure":
+		t.Ends = true
+		reason := "it stopped with an error"
+		if ev.Error == "rate_limit" {
+			reason = "it ran out of quota"
+		}
+		add("--on", "failure", "--reason", reason)
+	case "Interrupt":
+		t.Ends = true
+		add("--on", "interrupt")
+	default:
+		return nil
+	}
+	return t
+}
+
+// Output is what the hook prints so that the agent gets text.
+func (t *Turn) Output(text string) []byte {
+	var v any
+	if t.Ends {
+		v = map[string]any{"decision": "block", "reason": text}
+	} else {
+		v = map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": t.event, "additionalContext": text}}
+	}
+	b, _ := json.Marshal(v)
+	return b
 }
 
 // clip cuts s to at most n bytes without splitting a character.

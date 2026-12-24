@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 )
@@ -104,12 +105,46 @@ type AgentInfo struct {
 	Session    string `json:"session"`
 	Window     int    `json:"window"`
 	WindowName string `json:"window_name"`
-	Index      int    `json:"index"` // position of the pane in its window
+	Index      int    `json:"index"`             // position of the pane in its window
+	Accepts    bool   `json:"accepts_tasks"`     // the user lets other agents give it work
+	Waiting    int    `json:"waiting,omitempty"` // tasks it has not got yet
+	Task       int    `json:"task,omitempty"`    // the one it works on
+}
+
+// TaskInfo is what one agent asked another, in the reply to `agent tasks --json`
+// and `agent task ID --json`.
+type TaskInfo struct {
+	ID      int    `json:"id"`
+	From    string `json:"from"` // "-" for the command line
+	To      string `json:"to"`
+	Message bool   `json:"message,omitempty"` // it expects no answer
+	State   string `json:"state"`
+	Since   int64  `json:"since"` // Unix seconds the state last changed
+	Text    string `json:"text"`
+	Answer  string `json:"answer,omitempty"` // or why there is none
+	Over    bool   `json:"over"`
+}
+
+// TasksText says what the agent has to do with tasks: "#3", "on", "2 waiting".
+func (a AgentInfo) TasksText() string {
+	var parts []string
+	if a.Task != 0 {
+		parts = append(parts, fmt.Sprintf("#%d", a.Task))
+	} else if a.Accepts {
+		parts = append(parts, "on")
+	}
+	if a.Waiting > 0 {
+		parts = append(parts, fmt.Sprintf("%d waiting", a.Waiting))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // Age is how long the agent has been in its state, as "42s", "5m" or "3h".
-func (a AgentInfo) Age(now time.Time) string {
-	switch s := max(now.Unix()-a.Since, 0); {
+func (a AgentInfo) Age(now time.Time) string { return Age(a.Since, now) }
+
+// Age is the time from since, in Unix seconds, until now.
+func Age(since int64, now time.Time) string {
+	switch s := max(now.Unix()-since, 0); {
 	case s < 60:
 		return fmt.Sprintf("%ds", s)
 	case s < 3600:

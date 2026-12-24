@@ -110,3 +110,41 @@ func TestCodexUsage(t *testing.T) {
 		t.Errorf("usage of a missing file: %+v", got)
 	}
 }
+
+func TestReadTurn(t *testing.T) {
+	for _, tc := range []struct{ name, kind, in, want string }{
+		{"start", Claude, `{"hook_event_name":"SessionStart","session_id":"s","source":"startup"}`, "--session s --on start"},
+		{"compaction", Claude, `{"hook_event_name":"SessionStart","session_id":"s","source":"compact"}`, ""},
+		{"user's prompt", Codex, `{"hook_event_name":"UserPromptSubmit","session_id":"s","prompt":"fix #4\nngmux: #5"}`, "--session s --on prompt"},
+		{"typed line", Codex, `{"hook_event_name":"UserPromptSubmit","session_id":"s","prompt":"ngmux: work on task #12 from api"}`, "--session s --on prompt --id 12"},
+		{"stop", Claude, `{"hook_event_name":"Stop","session_id":"s","last_assistant_message":"ok"}`, "--session s --on stop --message ok"},
+		{"stop again", Codex, `{"hook_event_name":"Stop","session_id":"s","last_assistant_message":"ok","stop_hook_active":true}`, "--session s --on stop --message ok --again"},
+		{"interrupt", Claude, `{"hook_event_name":"Interrupt","session_id":"s"}`, "--session s --on interrupt"},
+		{"no quota", Claude, `{"hook_event_name":"StopFailure","session_id":"s","error":"rate_limit"}`, "--session s --on failure --reason it ran out of quota"},
+		{"subagent", Claude, `{"hook_event_name":"Stop","session_id":"s","agent_id":"x"}`, ""},
+		{"tool", Claude, `{"hook_event_name":"PostToolUse","session_id":"s"}`, ""},
+	} {
+		got := ""
+		if turn := ReadTurn(tc.kind, []byte(tc.in), noEnv); turn != nil {
+			got = strings.Join(turn.Args, " ")
+		}
+		if got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	nested := func(k string) string { return map[string]string{"CLAUDECODE": "1"}[k] }
+	if ReadTurn(Codex, []byte(`{"hook_event_name":"Stop","session_id":"s"}`), nested) != nil {
+		t.Error("an agent started by another has a turn")
+	}
+}
+
+func TestTurnOutput(t *testing.T) {
+	stop := ReadTurn(Claude, []byte(`{"hook_event_name":"Stop","session_id":"s"}`), noEnv)
+	if got := string(stop.Output("a \"b\"")); got != `{"decision":"block","reason":"a \"b\""}` {
+		t.Errorf("stop: %s", got)
+	}
+	prompt := ReadTurn(Claude, []byte(`{"hook_event_name":"UserPromptSubmit","session_id":"s"}`), noEnv)
+	if got := string(prompt.Output("a")); got != `{"hookSpecificOutput":{"additionalContext":"a","hookEventName":"UserPromptSubmit"}}` {
+		t.Errorf("prompt: %s", got)
+	}
+}

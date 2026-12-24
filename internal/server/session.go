@@ -31,6 +31,8 @@ type sessionOpts struct {
 	palette theme.Palette
 	// paneTitles draws a title line above each pane of a split window.
 	paneTitles bool
+	// agentTasks lets new coding agents take work from other agents.
+	agentTasks bool
 
 	// newPane builds a pane. Nil means the production factory (startPane);
 	// tests inject a fake so session/window logic runs without a real shell.
@@ -435,8 +437,11 @@ func (s *session) routeInput(data []byte) (p *pane, inCopy bool, yanked string, 
 		p = w.panes[w.active]
 	}
 	if p == nil || p.copy == nil {
-		if p != nil && p.agent != nil && p.agent.answered(data) {
-			s.needsRepaint = true
+		if p != nil && p.agent != nil {
+			p.agent.typed(data)
+			if p.agent.answered(data) {
+				s.needsRepaint = true
+			}
 		}
 		return p, false, "", data
 	}

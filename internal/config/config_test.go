@@ -530,3 +530,16 @@ func TestConfirmKill(t *testing.T) {
 		t.Fatal("a bad value should be rejected")
 	}
 }
+
+func TestAgentTasks(t *testing.T) {
+	c := Default()
+	if c.AgentTasks {
+		t.Fatal("agents take work from others without the user saying so")
+	}
+	if err := c.set("agent-tasks", "on"); err != nil || !c.AgentTasks {
+		t.Fatalf("set agent-tasks on: err=%v value=%v", err, c.AgentTasks)
+	}
+	if err := c.set("agent-tasks", "maybe"); err == nil {
+		t.Fatal("no error for a bad value")
+	}
+}

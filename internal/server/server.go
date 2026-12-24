@@ -50,6 +50,11 @@ type Server struct {
 	// sessions. Taken before mu and any session's mu.
 	agentMu sync.Mutex
 
+	// tasks is what agents asked each other, oldest first. Guarded by agentMu.
+	tasks     []*task
+	lastTask  int
+	mailTimes mailTimes
+
 	quitOnce sync.Once
 	done     chan struct{}
 	imgs     atomic.Int32  // attached clients whose terminal shows images
@@ -89,6 +94,7 @@ func newServer(ep ipc.Endpoint, initCols, initRows int, logger *log.Logger, opts
 		clients:    make(map[*client]struct{}),
 		done:       make(chan struct{}),
 		lastMinute: -1,
+		mailTimes:  defaultMailTimes,
 	}
 }
 
@@ -114,6 +120,7 @@ func Run(ep ipc.Endpoint, initCols, initRows int, logger *log.Logger) error {
 		setClipboard:     cfg.SetClipboard,
 		palette:          cfg.Palette(),
 		paneTitles:       cfg.PaneTitles,
+		agentTasks:       cfg.AgentTasks,
 	})
 
 	ln, err := ipc.Listen(ep)
@@ -511,7 +518,9 @@ func (s *Server) tick() {
 	clockTick := nowMin != s.lastMinute
 	s.lastMinute = nowMin
 	if clockTick {
+		s.agentMu.Lock()
 		s.dropDeadAgents()
+		s.agentMu.Unlock()
 	}
 
 	// Group clients by the session they are viewing so each session's frame

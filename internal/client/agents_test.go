@@ -94,7 +94,7 @@ func TestAgentPickerPopup(t *testing.T) {
 		}
 	}
 	a := pickerWith(threeAgents())
-	check(a, 78, 23, "> 1 backend", "working  1m  72%  0:0.0 api", "  2 codex", "blocked  6m    ?  0:1.1 fish", "Enter go to pane")
+	check(a, 78, 23, "> 1 backend", "working  1m  72%  0:0.0 api", "  2 codex", "blocked  6m    ?  0:1.1 fish", "Enter go")
 	check(a, 40, 23, "…")
 	a.sel = "docs"
 	check(a, 78, 4, "> 3 docs", "+2 more")
@@ -104,5 +104,25 @@ func TestAgentPickerPopup(t *testing.T) {
 	check(failed, 78, 23, "older server")
 	if _, ok := a.popup(now, 20, 10); ok {
 		t.Error("the panel was drawn where it does not fit")
+	}
+}
+
+func TestAgentPickerTasks(t *testing.T) {
+	agents := threeAgents()
+	agents[0].Waiting, agents[1].Task = 2, 7
+	a := pickerWith(agents)
+	if _, done := a.key("t"); done || !a.toggled || !a.agents[0].Accepts {
+		t.Fatalf("t did not allow tasks: %+v", a)
+	}
+	p, ok := a.popup(time.Unix(1060, 0), 78, 23)
+	if text := strings.Join(p.lines(), "\n"); !ok || !strings.Contains(text, "tasks on, 2 waiting") || !strings.Contains(text, "tasks #7") {
+		t.Fatalf("panel:\n%s", text)
+	}
+	a.key("j")
+	if a.toggled {
+		t.Fatal("moving counts as t")
+	}
+	if pick, done := pickerWith(nil).key("t"); pick != "" || done {
+		t.Fatal("t on an empty list")
 	}
 }
