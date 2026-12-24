@@ -71,7 +71,51 @@ func (s *strEscape) argString(i int, def string) string {
 	return s.args[i]
 }
 
+// tmuxPassthrough starts a DCS that wraps a sequence for the terminal outside
+// the multiplexer, each ESC in it doubled.
+const tmuxPassthrough = "tmux;"
+
+func (s *strEscape) isTmuxPassthrough() bool {
+	n := len(tmuxPassthrough)
+	return s.typ == 'P' && len(s.buf) >= n && string(s.buf[:n]) == tmuxPassthrough
+}
+
+// handleGraphics passes on the kitty graphics commands in the string: the
+// string itself if it is one (ESC _ G), or those that programs which think
+// they run in tmux wrap for passthrough. It reports whether the string was
+// either of those.
+func (t *State) handleGraphics() bool {
+	s := &t.str
+	wrapped := s.isTmuxPassthrough()
+	if !wrapped && (s.typ != '_' || len(s.buf) == 0 || s.buf[0] != 'G') {
+		return false
+	}
+	if t.onGraphics == nil || s.overflow {
+		return true
+	}
+	if !wrapped {
+		t.onGraphics(string(s.buf[1:]))
+		return true
+	}
+	rest := string(s.buf)
+	for {
+		_, after, ok := strings.Cut(rest, "\x1b_G")
+		if !ok {
+			return true
+		}
+		cmd, next, ok := strings.Cut(after, "\x1b\\")
+		if !ok {
+			return true
+		}
+		t.onGraphics(cmd)
+		rest = next
+	}
+}
+
 func (t *State) handleSTR() {
+	if t.handleGraphics() {
+		return
+	}
 	s := &t.str
 	s.parse()
 

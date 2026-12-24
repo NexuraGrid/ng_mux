@@ -44,6 +44,9 @@ type screen interface {
 	// TakeClipboard returns, once, the text the app last copied with OSC 52
 	// ("" if none since the last call).
 	TakeClipboard() string
+	// Graphics returns the image commands the app sent after mark since that a
+	// client's terminal still needs, and the mark to pass next time.
+	Graphics(since uint64) (chunks [][]byte, last uint64)
 	// Close stops the emulator's asynchronous reply-delivery goroutine (see
 	// vterm.Term.Close). Called once the pane's pty is closed.
 	Close()
@@ -77,6 +80,10 @@ type pane struct {
 	// onOutput, when set, is called after each piece of output has been fed to
 	// the emulator. Set by the session before pump starts.
 	onOutput func()
+
+	// uid tells this pane apart from every other one of the daemon (id is only
+	// unique within a session). Set by the session.
+	uid uint64
 
 	// logf reports unusual daemon-side conditions tied to this pane (a
 	// recovered emulator panic, a pump goroutine that itself panicked) so

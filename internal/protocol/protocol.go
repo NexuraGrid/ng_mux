@@ -19,7 +19,7 @@ type Type string
 
 const (
 	// Client -> server.
-	TypeAttach      Type = "attach"       // client asks to attach; Name = session, Cols/Rows = size
+	TypeAttach      Type = "attach"       // client asks to attach; Name = session, Cols/Rows = size, Graphics
 	TypeInput       Type = "input"        // raw keystrokes for the active pane; carries Data
 	TypeResize      Type = "resize"       // client terminal resized; carries Cols/Rows
 	TypeCommand     Type = "command"      // a fixed multiplexer command; carries Name (and maybe N)
@@ -33,6 +33,7 @@ const (
 
 	// Server -> client.
 	TypeFrame        Type = "frame"         // pre-rendered ANSI screen update; carries Data
+	TypeGraphics     Type = "graphics"      // kitty graphics sequences to emit; only for clients that attached with Graphics
 	TypeListReply    Type = "list_reply"    // carries Sessions
 	TypeExecReply    Type = "exec_reply"    // result of a TypeExec; Name = output text
 	TypeError        Type = "error"         // carries Name (message text)
@@ -101,6 +102,7 @@ type Message struct {
 	Data     []byte        `json:"data,omitempty"`
 	Name     string        `json:"name,omitempty"`
 	Sessions []SessionInfo `json:"sessions,omitempty"`
+	Graphics bool          `json:"graphics,omitempty"` // attach: the terminal shows kitty images
 }
 
 // maxFrame bounds a single message so a corrupt or hostile length header

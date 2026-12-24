@@ -137,7 +137,8 @@ type fakeScreen struct {
 	snapPanic  bool  // when set, the next SnapshotInto panics and clears it
 	closed     bool  // set by Close, so tests can assert a pane closed its screen
 	title      string
-	clip       string // pending OSC 52 text, see setClipboard
+	clip       string   // pending OSC 52 text, see setClipboard
+	graphics   []string // image commands, see setGraphics
 }
 
 // setTitle simulates the program setting its window title (OSC 0/2).
@@ -409,6 +410,22 @@ func (s *fakeScreen) TakeClipboard() string {
 	text := s.clip
 	s.clip = ""
 	return text
+}
+
+// setGraphics simulates the pane's app sending image commands.
+func (s *fakeScreen) setGraphics(chunks ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.graphics = append(s.graphics, chunks...)
+}
+
+func (s *fakeScreen) Graphics(since uint64) (chunks [][]byte, last uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.graphics[since:] {
+		chunks = append(chunks, []byte(c))
+	}
+	return chunks, uint64(len(s.graphics))
 }
 
 func (srv *Server) hasClients() bool {

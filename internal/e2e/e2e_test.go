@@ -673,3 +673,21 @@ func TestInnerClipboardEndToEnd(t *testing.T) {
 		t.Fatalf("OSC 52 never reached the terminal; got:\n%q", h.screen())
 	}
 }
+
+// An image a program shows with kitty unicode placeholders reaches the real
+// terminal: its data, and then cells that keep their combining marks.
+func TestImagePlaceholdersEndToEnd(t *testing.T) {
+	t.Setenv("TERM_PROGRAM", "nxgterm")
+	h := newHarness(t)
+	h.send(`printf '\033_Ga=T,U=1,i=42,f=100,m=1;QUJD\033\\\033_Gm=0;QQ==\033\\'; ` +
+		`printf '\033[38;5;42m\364\216\273\256\314\205\314\205\364\216\273\256\314\205\314\215\033[m\n'` + "\r")
+	cells := "\U0010EEEE\u0305\u0305\U0010EEEE\u0305\u030d"
+	if !h.waitFor(cells, 3*time.Second) {
+		t.Fatalf("placeholder cells never reached the terminal whole; got:\n%q", h.screen())
+	}
+	got := h.screen()
+	data := strings.Index(got, "\x1b_Ga=T,U=1,i=42,f=100,m=1,q=2;QUJD\x1b\\\x1b_Gm=0,q=2;QQ==\x1b\\")
+	if data < 0 || data > strings.Index(got, cells) {
+		t.Fatalf("image data missing or after its cells (at %d); got:\n%q", data, got)
+	}
+}

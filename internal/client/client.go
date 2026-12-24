@@ -235,6 +235,8 @@ func attach(ep ipc.Endpoint, session string, in, out *os.File) (reason string, e
 		Name: session,
 		Cols: size.Cols,
 		Rows: size.Rows,
+
+		Graphics: termio.Graphics(os.Getenv),
 	}); err != nil {
 		return "", err
 	}
@@ -371,6 +373,12 @@ func readFrames(pc *protocol.Conn, out io.Writer, overlay *atomic.Bool, clip fun
 			if overlay.Load() {
 				continue
 			}
+			if _, err := out.Write(msg.Data); err != nil {
+				return "", err
+			}
+		case protocol.TypeGraphics:
+			// Image data draws nothing by itself, so it is written even while
+			// an overlay is up: it is not sent again.
 			if _, err := out.Write(msg.Data); err != nil {
 				return "", err
 			}

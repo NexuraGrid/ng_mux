@@ -139,6 +139,7 @@ func newSession(name string, cols, rows int, opts sessionOpts, onEmpty func(stri
 		p, err := newPane(id, cols, rows, shell, histLimit)
 		if p != nil {
 			p.onOutput = s.paneOutput
+			p.uid = paneUID.Add(1)
 		}
 		return p, err
 	}
@@ -152,6 +153,24 @@ func newSession(name string, cols, rows int, opts sessionOpts, onEmpty func(stri
 // echoWindow is how long after a keystroke output still counts as the answer to
 // it.
 const echoWindow = 150 * time.Millisecond
+
+// paneUID numbers the panes of every session (see pane.uid).
+var paneUID atomic.Uint64
+
+// shownPanes returns the panes of the current window.
+func (s *session) shownPanes() []*pane {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w := s.current()
+	if w == nil {
+		return nil
+	}
+	panes := make([]*pane, 0, len(w.panes))
+	for _, p := range w.panes {
+		panes = append(panes, p)
+	}
+	return panes
+}
 
 // paneOutput is called by a pane's pump after each piece of output.
 func (s *session) paneOutput() {

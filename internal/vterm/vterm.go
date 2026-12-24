@@ -49,6 +49,7 @@ func (t *Term) newEmulator(cols, rows int) vt10x.Terminal {
 		vt10x.WithScrollback(t.pushHistory),
 		vt10x.WithSyncHook(t.onSync),
 		vt10x.WithClipboardHook(t.onClipboard),
+		vt10x.WithGraphicsHook(t.onGraphics),
 	}
 	if reply := t.queueWriter(); reply != nil {
 		opts = append(opts, vt10x.WithWriter(reply))
@@ -196,6 +197,9 @@ type Term struct {
 	// clip is guarded by mu.
 	clip    string
 	hasClip atomic.Bool
+
+	// gfx holds the images the app sent (see graphics.go).
+	gfx graphics
 }
 
 // New creates an emulator of the given size. reply receives the bytes the
@@ -212,6 +216,7 @@ func New(cols, rows int, reply io.Writer) *Term {
 	}
 	t := &Term{cols: cols, rows: rows, histCap: 2000}
 	t.dirty.Store(true)
+	t.gfx.limit = maxGraphics
 	t.histBuf = make([][]Cell, t.histCap)
 	if reply != nil {
 		t.replyQ = newReplyQueue(reply)
@@ -296,6 +301,7 @@ func (t *Term) Write(p []byte) (n int, err error) {
 			t.dirty.Store(true)
 			t.pending = t.pending[:0]
 			t.frozenOn = false
+			t.gfx.loading = false
 			err = fmt.Errorf("%w: %v\n%s", ErrEmulatorPanic, r, debug.Stack())
 		}
 	}()

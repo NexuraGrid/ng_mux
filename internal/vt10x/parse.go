@@ -147,6 +147,11 @@ func (t *State) parseEscStr(c rune) {
 }
 
 func (t *State) parseEscStrEnd(c rune) {
+	if c == '\033' && t.str.isTmuxPassthrough() {
+		t.str.put(c) // an ESC of the wrapped sequence, sent doubled
+		t.state = t.parseEscStr
+		return
+	}
 	if t.handleControlCodes(c) {
 		return
 	}

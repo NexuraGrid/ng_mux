@@ -138,6 +138,10 @@ type State struct {
 	// onClipboard, when set, is called with the decoded text of each OSC 52
 	// clipboard write from the app.
 	onClipboard func(text string)
+
+	// onGraphics, when set, is called with each kitty graphics command from
+	// the app: what follows the G in ESC _ G ... ESC \.
+	onGraphics func(cmd string)
 }
 
 func newState(w io.Writer, onScrollOut func(line []Glyph)) *State {
