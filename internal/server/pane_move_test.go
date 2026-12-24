@@ -127,7 +127,7 @@ func TestJoinPaneSameWindowErrors(t *testing.T) {
 func TestJoinPaneNoRoomLeavesBothWindowsIntact(t *testing.T) {
 	srv, _, sess := setupSession(t)
 	exec(t, srv, "new-window")
-	sess.resize(4, 6) // too small to split the target
+	sess.resize(4, 6, 0, 0) // too small to split the target
 
 	_, err := srv.execCommand(nil, "join-pane -s 0 -h")
 	if err == nil {

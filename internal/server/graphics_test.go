@@ -83,3 +83,35 @@ func TestBigImageIsSplitBetweenChunks(t *testing.T) {
 		t.Fatalf("%d messages, want several", n)
 	}
 }
+
+// Panes get a window size in pixels from the smallest cell among the viewers;
+// a terminal that does not report pixels has no say.
+func TestPanePixelsFollowViewers(t *testing.T) {
+	srv, ff, _ := setupSession(t)
+	attach := func(xpx, ypx int) (detach func()) {
+		srvConn, cliConn := net.Pipe()
+		before := len(srv.clientList())
+		go srv.serveClient(protocol.NewConn(srvConn), protocol.Message{
+			Type: protocol.TypeAttach, Name: "0", Cols: 80, Rows: 24, XPixel: xpx, YPixel: ypx})
+		collect(protocol.NewConn(cliConn), 0)
+		waitFor(t, func() bool { return len(srv.clientList()) > before }, time.Second)
+		return func() { cliConn.Close() }
+	}
+	wantCell := func(w, h int) {
+		t.Helper()
+		pt := ff.byID(1).pt
+		waitFor(t, func() bool {
+			pt.mu.Lock()
+			defer pt.mu.Unlock()
+			return pt.cols > 0 && pt.xpx == pt.cols*w && pt.ypx == pt.rows*h
+		}, time.Second)
+	}
+	attach(0, 0)
+	wantCell(0, 0)
+	attach(800, 480)
+	wantCell(10, 20)
+	detach := attach(640+5, 384+5) // padding around the cells
+	wantCell(8, 16)
+	detach()
+	wantCell(10, 20)
+}

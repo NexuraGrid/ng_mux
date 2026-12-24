@@ -8,6 +8,9 @@ import "os"
 // Size is a terminal size in character cells.
 type Size struct {
 	Cols, Rows int
+	// XPixel and YPixel are the size in pixels, 0 when the terminal does not
+	// report it (never on Windows).
+	XPixel, YPixel int
 }
 
 // Session is an entered raw-mode terminal. Restore puts it back exactly as it

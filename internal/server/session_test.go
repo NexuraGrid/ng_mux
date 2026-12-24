@@ -78,7 +78,7 @@ func TestLastPaneExitEmptiesSession(t *testing.T) {
 
 func TestResizePropagatesToPanes(t *testing.T) {
 	_, ff, sess := setupSession(t)
-	sess.resize(100, 40)
+	sess.resize(100, 40, 0, 0)
 
 	fp := ff.byID(1)
 	waitFor(t, func() bool {

@@ -54,6 +54,8 @@ type client struct {
 	sess     string       // name of the session this client is currently viewing
 	cols     int          // last terminal size this client reported
 	rows     int
+	cellW    int // size of a cell in pixels on that terminal, 0 if unknown
+	cellH    int
 
 	// passthrough mirrors the client's passthrough mode (all keys, prefix
 	// included, go to the pane). It only changes what this client's status
@@ -104,10 +106,22 @@ func (c *client) setSession(name string) {
 }
 
 // setSize records the client's last reported terminal size.
-func (c *client) setSize(cols, rows int) {
+func (c *client) setSize(m protocol.Message) {
 	c.mu.Lock()
-	c.cols, c.rows = cols, rows
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	c.cols, c.rows = m.Cols, m.Rows
+	c.cellW, c.cellH = 0, 0
+	if m.Cols > 0 && m.Rows > 0 && m.XPixel >= m.Cols && m.YPixel >= m.Rows {
+		c.cellW, c.cellH = m.XPixel/m.Cols, m.YPixel/m.Rows
+	}
+}
+
+// cellSize returns the size of a cell on the client's terminal in pixels (0,0
+// if unknown).
+func (c *client) cellSize() (w, h int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cellW, c.cellH
 }
 
 // size returns the client's last reported terminal size (0,0 if unknown).

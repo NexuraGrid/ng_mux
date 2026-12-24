@@ -24,6 +24,7 @@ type fakePty struct {
 	mu         sync.Mutex
 	written    bytes.Buffer
 	cols, rows int
+	xpx, ypx   int // window size in pixels
 
 	// stall, when non-nil, makes Write block until it is closed (or the pty
 	// is), like a child that stopped reading its stdin. Set before use.
@@ -103,10 +104,10 @@ func (f *fakePty) sentToChild() string {
 	return f.written.String()
 }
 
-func (f *fakePty) Resize(cols, rows int) error {
+func (f *fakePty) Resize(cols, rows, xpx, ypx int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.cols, f.rows = cols, rows
+	f.cols, f.rows, f.xpx, f.ypx = cols, rows, xpx, ypx
 	return nil
 }
 

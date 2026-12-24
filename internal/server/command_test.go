@@ -172,7 +172,7 @@ func TestSelectLayoutRefusesWhenNoRoom(t *testing.T) {
 	exec(t, srv, "split-window -h")
 	exec(t, srv, "split-window -h") // 4 panes across
 
-	sess.resize(14, 12) // too narrow for 4 panes at the minimum width
+	sess.resize(14, 12, 0, 0) // too narrow for 4 panes at the minimum width
 
 	sess.mu.Lock()
 	before := layout.Panes(sess.windows[sess.cur].tree)

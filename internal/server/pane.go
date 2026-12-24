@@ -17,7 +17,7 @@ import (
 // fake so session/window logic can run without spawning a shell.
 type pty interface {
 	io.ReadWriteCloser
-	Resize(cols, rows int) error
+	Resize(cols, rows, xpx, ypx int) error
 }
 
 // screen is the terminal-emulator half of a pane: it consumes pty output and
@@ -70,6 +70,10 @@ type pane struct {
 	// in carries keystrokes, pastes and mouse reports to pt without ever
 	// making the sender wait on a child that is not reading (see write).
 	in inputQueue
+
+	// cellW and cellH are the size of a cell in pixels, 0 if unknown. Guarded
+	// by the session's mu.
+	cellW, cellH int
 
 	// output is set by pump whenever the pty produces bytes. The status bar
 	// reads it to flag activity in windows that are not on screen, and clears
@@ -232,7 +236,7 @@ func (p *pane) showsNewOutput() bool { return p.copy == nil && p.vt.Dirty() }
 
 func (p *pane) resize(cols, rows int) {
 	p.vt.Resize(cols, rows)
-	_ = p.pt.Resize(cols, rows)
+	_ = p.pt.Resize(cols, rows, cols*p.cellW, rows*p.cellH)
 	if p.copy != nil {
 		p.copy.resize(cols, rows)
 	}

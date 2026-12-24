@@ -62,7 +62,8 @@ type session struct {
 	nextPaneID   layout.PaneID
 	nextWindowID int
 
-	cols, rows int // viewport: the smallest attached client (see Server.fitSessions); rows includes status
+	cols, rows   int // viewport: the smallest attached client (see Server.fitSessions); rows includes status
+	cellW, cellH int // a cell in pixels on the clients' terminals, 0 if unknown
 
 	pasteBuf   string      // last copy-mode yank; target of the paste command
 	statusHits []statusHit // clickable status-bar regions, rebuilt each frame
@@ -140,6 +141,10 @@ func newSession(name string, cols, rows int, opts sessionOpts, onEmpty func(stri
 		if p != nil {
 			p.onOutput = s.paneOutput
 			p.uid = paneUID.Add(1)
+			if s.cellW > 0 && s.cellH > 0 {
+				p.cellW, p.cellH = s.cellW, s.cellH
+				_ = p.pt.Resize(cols, rows, cols*p.cellW, rows*p.cellH)
+			}
 		}
 		return p, err
 	}
@@ -377,21 +382,30 @@ func (s *session) removeWindowAt(i int) {
 	}
 }
 
-// resize sets the session's viewport and relays every window out to it. It
-// reports whether the size actually changed.
-func (s *session) resize(cols, rows int) bool {
+// resize sets the session's viewport, and the size of its cells in pixels (0 if
+// unknown), and relays every window out to it. It reports whether the viewport
+// changed, which a new cell size alone does not.
+func (s *session) resize(cols, rows, cellW, cellH int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if cols <= 0 || rows <= 0 || (cols == s.cols && rows == s.rows) {
+	if cols <= 0 || rows <= 0 {
+		return false
+	}
+	resized := cols != s.cols || rows != s.rows
+	if !resized && cellW == s.cellW && cellH == s.cellH {
 		return false
 	}
 	s.cols, s.rows = cols, rows
+	s.cellW, s.cellH = cellW, cellH
 	s.needsRepaint = true
 	content := s.contentRows()
 	for _, w := range s.windows {
+		for _, p := range w.panes {
+			p.cellW, p.cellH = cellW, cellH
+		}
 		w.applyLayout(cols, content)
 	}
-	return true
+	return resized
 }
 
 // input routes raw bytes to the focused pane: through its copy-mode scroller

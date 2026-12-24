@@ -95,7 +95,9 @@ type Message struct {
 	Type     Type          `json:"t"`
 	Cols     int           `json:"cols,omitempty"`
 	Rows     int           `json:"rows,omitempty"`
-	N        int           `json:"n,omitempty"` // command argument (e.g. select-window index)
+	N        int           `json:"n,omitempty"`   // command argument (e.g. select-window index)
+	XPixel   int           `json:"xpx,omitempty"` // with Cols/Rows: the size in pixels, if known
+	YPixel   int           `json:"ypx,omitempty"`
 	MX       int           `json:"mx,omitempty"`
 	MY       int           `json:"my,omitempty"`
 	MB       int           `json:"mb,omitempty"`

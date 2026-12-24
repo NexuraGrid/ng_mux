@@ -5,11 +5,13 @@
 package e2e
 
 import (
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -56,6 +58,7 @@ func killServer(ep ipc.Endpoint) {
 type harness struct {
 	t      *testing.T
 	master *os.File
+	slave  *os.File
 	ep     ipc.Endpoint
 	srvErr chan error
 	cliErr chan error
@@ -135,7 +138,7 @@ func newHarnessOn(t *testing.T, session string) *harness {
 	if err := pty.Setsize(slave, &pty.Winsize{Rows: 24, Cols: 80}); err != nil {
 		t.Fatalf("setsize: %v", err)
 	}
-	h.master = master
+	h.master, h.slave = master, slave
 
 	go func() {
 		b := make([]byte, 4096)
@@ -690,4 +693,58 @@ func TestImagePlaceholdersEndToEnd(t *testing.T) {
 	if data < 0 || data > strings.Index(got, cells) {
 		t.Fatalf("image data missing or after its cells (at %d); got:\n%q", data, got)
 	}
+}
+
+// Programs scale images by the size of a cell in pixels, which they work out
+// from the terminal's own size: a pane reports it like the real terminal does,
+// also in a new split and after the terminal's font changes.
+func TestPanePixelSizeEndToEnd(t *testing.T) {
+	probe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t)
+	run := " NGMUX_E2E_WINSIZE=1 '" + probe + "'\r"
+	resize := func(cellW, cellH uint16) {
+		if err := pty.Setsize(h.slave, &pty.Winsize{Rows: 24, Cols: 80, X: 80 * cellW, Y: 24 * cellH}); err != nil {
+			t.Fatal(err)
+		}
+		// The harness pty is no one's controlling terminal: signal by hand.
+		if err := syscall.Kill(os.Getpid(), syscall.SIGWINCH); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	resize(8, 17)
+	h.send(run)
+	if !h.waitFor("cell=8x17", 3*time.Second) {
+		t.Fatalf("pane does not report the cell size; got:\n%q", tail(h.screen(), 600))
+	}
+	resize(10, 20)
+	h.send(run)
+	if !h.waitFor("cell=10x20", 3*time.Second) {
+		t.Fatalf("pane kept the old cell size; got:\n%q", tail(h.screen(), 600))
+	}
+	h.reset()
+	execCmd(t, h.ep, "split-window -v")
+	time.Sleep(300 * time.Millisecond)
+	h.send(run)
+	if !h.waitFor("cell=10x20", 3*time.Second) {
+		t.Fatalf("new pane does not report the cell size; got:\n%q", tail(h.screen(), 600))
+	}
+}
+
+// TestMain lets the test binary double as the program that prints the size of
+// a cell, as seen from inside a pane.
+func TestMain(m *testing.M) {
+	if os.Getenv("NGMUX_E2E_WINSIZE") != "" {
+		ws, err := pty.GetsizeFull(os.Stdin)
+		if err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
+		fmt.Printf("cell=%dx%d\n", ws.X/ws.Cols, ws.Y/ws.Rows)
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
 }

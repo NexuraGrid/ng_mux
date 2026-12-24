@@ -236,6 +236,8 @@ func attach(ep ipc.Endpoint, session string, in, out *os.File) (reason string, e
 		Cols: size.Cols,
 		Rows: size.Rows,
 
+		XPixel:   size.XPixel,
+		YPixel:   size.YPixel,
 		Graphics: termio.Graphics(os.Getenv),
 	}); err != nil {
 		return "", err
@@ -272,7 +274,7 @@ func attach(ep ipc.Endpoint, session string, in, out *os.File) (reason string, e
 	stopResize := make(chan struct{})
 	defer close(stopResize)
 	go termio.WatchResize(out, func(s termio.Size) {
-		pc.Write(protocol.Message{Type: protocol.TypeResize, Cols: s.Cols, Rows: s.Rows})
+		pc.Write(protocol.Message{Type: protocol.TypeResize, Cols: s.Cols, Rows: s.Rows, XPixel: s.XPixel, YPixel: s.YPixel})
 	}, stopResize)
 
 	// Input goroutine: stdin -> server. Ends when stdin errors or, on teardown,

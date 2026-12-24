@@ -332,7 +332,7 @@ func (s *Server) serveClient(pc *protocol.Conn, attach protocol.Message) {
 		return
 	}
 	cl := newClient(pc, sess.name)
-	cl.setSize(attach.Cols, attach.Rows)
+	cl.setSize(attach)
 	cl.pal = &s.opts.palette
 	cl.graphics = attach.Graphics
 	s.addClient(cl)
@@ -362,7 +362,7 @@ func (s *Server) serveClient(pc *protocol.Conn, attach protocol.Message) {
 				}
 			}
 		case protocol.TypeResize:
-			cl.setSize(msg.Cols, msg.Rows)
+			cl.setSize(msg)
 			s.fitSessions()
 			cl.reset()
 		case protocol.TypeRefresh:
@@ -640,8 +640,9 @@ func (s *Server) removeClient(c *client) {
 // changed: attach, detach, resize, refresh and session switches.
 func (s *Server) fitSessions() {
 	type fit struct {
-		cols, rows int
-		viewers    []*client
+		cols, rows   int
+		cellW, cellH int
+		viewers      []*client
 	}
 	s.mu.Lock()
 	fits := make(map[*session]*fit)
@@ -656,6 +657,11 @@ func (s *Server) fitSessions() {
 			fits[sess] = f
 		}
 		f.viewers = append(f.viewers, c)
+		// The smallest cell too, so an image never comes out larger than its
+		// place on any of the terminals.
+		if w, h := c.cellSize(); w > 0 && (f.cellW == 0 || w*h < f.cellW*f.cellH) {
+			f.cellW, f.cellH = w, h
+		}
 		cols, rows := c.size()
 		if cols <= 0 || rows <= 0 {
 			continue // size unknown: does not constrain the session
@@ -673,7 +679,7 @@ func (s *Server) fitSessions() {
 		if f.cols == 0 || f.rows == 0 {
 			continue
 		}
-		if sess.resize(f.cols, f.rows) {
+		if sess.resize(f.cols, f.rows, f.cellW, f.cellH) {
 			for _, c := range f.viewers {
 				c.reset()
 			}
