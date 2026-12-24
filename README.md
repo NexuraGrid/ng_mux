@@ -318,8 +318,9 @@ Good to know:
   digit typed in a blocked pane counts as the answer.
 - Agents started by another agent (`codex exec` run by Claude Code, say) are not
   listed: the pane shows the one you talk to.
-- An agent that is killed cannot say goodbye, so it stays listed until another
-  one starts in that pane. `ngmux agent report --state exited` clears it.
+- An agent that is killed cannot say goodbye. Claude Code is cleared within a
+  minute; Codex stays listed until another agent starts in that pane, or until
+  `ngmux agent report --state exited` there.
 - Any other program can report too: every pane has its id in `NGMUX_PANE`, and
   `ngmux agent report --kind mytool --state working` is all it takes.
 

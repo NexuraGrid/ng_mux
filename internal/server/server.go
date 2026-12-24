@@ -510,6 +510,9 @@ func (s *Server) tick() {
 	nowMin := time.Now().Minute()
 	clockTick := nowMin != s.lastMinute
 	s.lastMinute = nowMin
+	if clockTick {
+		s.dropDeadAgents()
+	}
 
 	// Group clients by the session they are viewing so each session's frame
 	// is composed at most once per tick.

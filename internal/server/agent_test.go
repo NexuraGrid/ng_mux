@@ -157,8 +157,32 @@ func TestAgentReportIgnoresNestedSession(t *testing.T) {
 	}
 }
 
+const deadPID = 1<<31 - 2 // above any pid_max
+
+// An agent that was killed, or closed while starting, never says it ended.
+func TestAgentDropsDeadProcess(t *testing.T) {
+	srv, ff, sess := setupSession(t)
+	fp := ff.last()
+	report(t, srv, fp, fmt.Sprintf("--kind claude --session a --pid %d --state working", os.Getpid()))
+	if a := oneAgent(t, srv); a.State != "working" {
+		t.Fatalf("a running agent was dropped: %+v", a)
+	}
+	report(t, srv, fp, fmt.Sprintf("--session a --pid %d --state working", deadPID))
+	sess.frame()
+	if n := len(agentsOf(t, srv)); n != 0 {
+		t.Fatalf("%d agents, want none", n)
+	}
+	if !dirtyNow(sess) {
+		t.Fatal("its mark stays on the tab")
+	}
+	exec(t, srv, fmt.Sprintf("agent register api --pane %d", fp.p.uid))
+	report(t, srv, fp, fmt.Sprintf("--session b --pid %d --state blocked", deadPID))
+	if a := oneAgent(t, srv); a.Name != "api" || a.State != "exited" {
+		t.Fatalf("a named agent = %+v, want it exited", a)
+	}
+}
+
 func TestAgentTakeover(t *testing.T) {
-	const deadPID = 1<<31 - 2 // above any pid_max
 	for _, tc := range []struct{ name, first, second string }{
 		{"killed in the middle of a turn", fmt.Sprintf("--session a --pid %d --state working", deadPID), "--session b --pid 1"},
 		{"killed while blocked", fmt.Sprintf("--session a --pid %d --state blocked", deadPID), "--session b --pid 1"},

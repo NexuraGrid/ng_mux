@@ -116,6 +116,29 @@ func (a *agent) answered(data []byte) bool {
 	return false
 }
 
+// agentExited notes that the pane's agent ended. One that nobody named is
+// forgotten. Caller holds the session's mu.
+func (p *pane) agentExited() {
+	if !p.agent.named {
+		p.agent = nil
+		return
+	}
+	p.agent.setState(agentExited)
+	p.agent.session, p.agent.pid = "", 0
+}
+
+// dropDeadAgents notes the end of agents that could not report it: killed, or
+// closed while they were starting.
+func (s *Server) dropDeadAgents() {
+	s.eachPane(func(sess *session, _, _ int, p *pane) bool {
+		if p.agent != nil && p.agent.pid != 0 && !p.agent.alive() {
+			p.agentExited()
+			sess.needsRepaint = true
+		}
+		return true
+	})
+}
+
 // agentMark is the mark of the window's most urgent agent, "" with none
 // running. Caller holds the session's mu.
 func (w *window) agentMark() string {
@@ -458,16 +481,14 @@ func (s *Server) agentReport(args []string) error {
 		a.setState(state)
 		a.waitsFor = what
 		if state == agentExited {
-			a.session, a.pid = "", 0
-			if !a.named {
-				p.agent = nil
-			}
+			p.agentExited()
 		}
 		return nil
 	})
 }
 
 func (s *Server) agentInfos() []protocol.AgentInfo {
+	s.dropDeadAgents()
 	infos := []protocol.AgentInfo{}
 	s.eachPane(func(sess *session, win, idx int, p *pane) bool {
 		a := p.agent
