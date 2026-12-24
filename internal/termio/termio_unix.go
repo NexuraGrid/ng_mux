@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
 
@@ -24,11 +25,11 @@ func enter(in, out *os.File) (*Session, error) {
 }
 
 func getSize(f *os.File) (Size, error) {
-	w, h, err := term.GetSize(int(f.Fd()))
+	ws, err := unix.IoctlGetWinsize(int(f.Fd()), unix.TIOCGWINSZ)
 	if err != nil {
 		return Size{}, err
 	}
-	return Size{Cols: w, Rows: h}, nil
+	return Size{Cols: int(ws.Col), Rows: int(ws.Row), XPixel: int(ws.Xpixel), YPixel: int(ws.Ypixel)}, nil
 }
 
 func watchResize(f *os.File, fn func(Size), stop <-chan struct{}) {

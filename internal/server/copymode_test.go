@@ -370,3 +370,12 @@ func TestSelectingBlanksDoesNotPauseThePane(t *testing.T) {
 		t.Fatalf("a drag over blanks copied %q, paused=%v", yank, paneCopyActive(sess, id))
 	}
 }
+
+// Copied text keeps combining marks and leaves out image cells.
+func TestExtractTextMarks(t *testing.T) {
+	term := vterm.New(20, 1, nil)
+	term.Write([]byte("cafe\u0301 \U0010EEEE\u0305\u0305 ok"))
+	if got, want := extractText(term.Freeze(), 0, 0, 19, 0), "cafe\u0301   ok"; got != want {
+		t.Fatalf("copied %q, want %q", got, want)
+	}
+}

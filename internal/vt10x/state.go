@@ -84,6 +84,7 @@ type Glyph struct {
 	Char   rune
 	Mode   int16
 	FG, BG Color
+	Marks  Marks // combining marks over Char
 }
 
 type line []Glyph
@@ -137,6 +138,10 @@ type State struct {
 	// onClipboard, when set, is called with the decoded text of each OSC 52
 	// clipboard write from the app.
 	onClipboard func(text string)
+
+	// onGraphics, when set, is called with each kitty graphics command from
+	// the app: what follows the G in ESC _ G ... ESC \.
+	onGraphics func(cmd string)
 }
 
 func newState(w io.Writer, onScrollOut func(line []Glyph)) *State {
@@ -790,6 +795,12 @@ func (t *State) setAttr(attr []int) {
 			}
 		case 49:
 			t.cur.Attr.BG = DefaultBG
+		case 58: // underline color, not supported: skip its arguments
+			if i+1 < len(attr) && attr[i+1] == 5 {
+				i += 2
+			} else if i+1 < len(attr) && attr[i+1] == 2 {
+				i += 4
+			}
 		default:
 			if between(a, 30, 37) {
 				t.cur.Attr.FG = Color(a - 30)

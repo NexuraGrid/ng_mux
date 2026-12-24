@@ -17,7 +17,7 @@ import (
 // fake so session/window logic can run without spawning a shell.
 type pty interface {
 	io.ReadWriteCloser
-	Resize(cols, rows int) error
+	Resize(cols, rows, xpx, ypx int) error
 }
 
 // screen is the terminal-emulator half of a pane: it consumes pty output and
@@ -44,6 +44,9 @@ type screen interface {
 	// TakeClipboard returns, once, the text the app last copied with OSC 52
 	// ("" if none since the last call).
 	TakeClipboard() string
+	// Graphics returns the image commands the app sent after mark since that a
+	// client's terminal still needs, and the mark to pass next time.
+	Graphics(since uint64) (chunks [][]byte, last uint64)
 	// Close stops the emulator's asynchronous reply-delivery goroutine (see
 	// vterm.Term.Close). Called once the pane's pty is closed.
 	Close()
@@ -68,6 +71,10 @@ type pane struct {
 	// making the sender wait on a child that is not reading (see write).
 	in inputQueue
 
+	// cellW and cellH are the size of a cell in pixels, 0 if unknown. Guarded
+	// by the session's mu.
+	cellW, cellH int
+
 	// output is set by pump whenever the pty produces bytes. The status bar
 	// reads it to flag activity in windows that are not on screen, and clears
 	// it while the pane's window is the one being shown. Unlike vt.Dirty it is
@@ -77,6 +84,10 @@ type pane struct {
 	// onOutput, when set, is called after each piece of output has been fed to
 	// the emulator. Set by the session before pump starts.
 	onOutput func()
+
+	// uid tells this pane apart from every other one of the daemon (id is only
+	// unique within a session). Set by the session.
+	uid uint64
 
 	// logf reports unusual daemon-side conditions tied to this pane (a
 	// recovered emulator panic, a pump goroutine that itself panicked) so
@@ -225,7 +236,7 @@ func (p *pane) showsNewOutput() bool { return p.copy == nil && p.vt.Dirty() }
 
 func (p *pane) resize(cols, rows int) {
 	p.vt.Resize(cols, rows)
-	_ = p.pt.Resize(cols, rows)
+	_ = p.pt.Resize(cols, rows, cols*p.cellW, rows*p.cellH)
 	if p.copy != nil {
 		p.copy.resize(cols, rows)
 	}

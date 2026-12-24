@@ -82,7 +82,7 @@ func TestRefreshReappliesClientSize(t *testing.T) {
 	cli := attachPipe(t, srv, "0", 100, 30)
 	waitSessSize(t, sess, 100, 30)
 
-	sess.resize(60, 10) // something else shrank it
+	sess.resize(60, 10, 0, 0) // something else shrank it
 	writeMsg(t, cli, protocol.Message{Type: protocol.TypeRefresh})
 	waitSessSize(t, sess, 100, 30)
 }

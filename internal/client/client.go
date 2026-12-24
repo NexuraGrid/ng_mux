@@ -235,6 +235,10 @@ func attach(ep ipc.Endpoint, session string, in, out *os.File) (reason string, e
 		Name: session,
 		Cols: size.Cols,
 		Rows: size.Rows,
+
+		XPixel:   size.XPixel,
+		YPixel:   size.YPixel,
+		Graphics: termio.Graphics(os.Getenv),
 	}); err != nil {
 		return "", err
 	}
@@ -270,7 +274,7 @@ func attach(ep ipc.Endpoint, session string, in, out *os.File) (reason string, e
 	stopResize := make(chan struct{})
 	defer close(stopResize)
 	go termio.WatchResize(out, func(s termio.Size) {
-		pc.Write(protocol.Message{Type: protocol.TypeResize, Cols: s.Cols, Rows: s.Rows})
+		pc.Write(protocol.Message{Type: protocol.TypeResize, Cols: s.Cols, Rows: s.Rows, XPixel: s.XPixel, YPixel: s.YPixel})
 	}, stopResize)
 
 	// Input goroutine: stdin -> server. Ends when stdin errors or, on teardown,
@@ -371,6 +375,12 @@ func readFrames(pc *protocol.Conn, out io.Writer, overlay *atomic.Bool, clip fun
 			if overlay.Load() {
 				continue
 			}
+			if _, err := out.Write(msg.Data); err != nil {
+				return "", err
+			}
+		case protocol.TypeGraphics:
+			// Image data draws nothing by itself, so it is written even while
+			// an overlay is up: it is not sent again.
 			if _, err := out.Write(msg.Data); err != nil {
 				return "", err
 			}

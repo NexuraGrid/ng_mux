@@ -37,8 +37,9 @@ type Config struct {
 // provide an implementation; Pane wraps whichever Start chose.
 type backend interface {
 	io.ReadWriteCloser
-	// Resize changes the terminal window size.
-	Resize(cols, rows int) error
+	// Resize changes the terminal window size. xpx and ypx are its size in
+	// pixels, 0 if unknown; backends that cannot carry them ignore them.
+	Resize(cols, rows, xpx, ypx int) error
 	// wait blocks until the child process exits and returns its exit error
 	// (nil on a clean exit).
 	wait() error
@@ -115,12 +116,13 @@ func (p *Pane) Read(b []byte) (int, error) { return p.b.Read(b) }
 func (p *Pane) Write(b []byte) (int, error) { return p.b.Write(b) }
 
 // Resize changes the pty window size, which delivers SIGWINCH to the child on
-// Unix and the equivalent resize event on Windows.
-func (p *Pane) Resize(cols, rows int) error {
+// Unix and the equivalent resize event on Windows. xpx and ypx are the window's
+// size in pixels, which programs scale images by; 0 if unknown.
+func (p *Pane) Resize(cols, rows, xpx, ypx int) error {
 	if cols <= 0 || rows <= 0 {
 		return nil
 	}
-	return p.b.Resize(cols, rows)
+	return p.b.Resize(cols, rows, xpx, ypx)
 }
 
 // Wait blocks until the child process has exited and been reaped, returning the

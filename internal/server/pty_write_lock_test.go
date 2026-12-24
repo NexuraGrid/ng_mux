@@ -38,7 +38,7 @@ func (b *stuckPty) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (b *stuckPty) Resize(int, int) error { return nil }
+func (b *stuckPty) Resize(cols, rows, xpx, ypx int) error { return nil }
 
 func (b *stuckPty) Close() error {
 	b.once.Do(func() { close(b.closed) })

@@ -39,6 +39,13 @@ Working now:
   the cursor shape it picks (block, underline, bar); detaching restores your
   terminal's default cursor
 - **double-width characters** (CJK, emoji) render across two columns in panes and the status bar
+- **images** from apps that use kitty unicode placeholders, in terminals that
+  show them (nxgterm, kitty, Ghostty). Images an app draws at the cursor instead
+  are not shown, and apps that ask whether images work get no answer, so some
+  must be told: `TERM_PROGRAM=ghostty yazi`. ngmux recognizes the terminal by
+  its environment; where that does not arrive (SSH), start it with
+  `NGMUX_GRAPHICS=1` (`0` turns images off)
+- **combining marks** (accents, emoji variation selectors) stay on their character
 - **config file** (`~/.config/ngmux/ngmux.conf`): custom prefix key, key
   bindings, history limit, default shell, status-bar colours
 - **command layer**: `ngmux <command> [args]` scripts the running server

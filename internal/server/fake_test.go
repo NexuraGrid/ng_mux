@@ -24,6 +24,7 @@ type fakePty struct {
 	mu         sync.Mutex
 	written    bytes.Buffer
 	cols, rows int
+	xpx, ypx   int // window size in pixels
 
 	// stall, when non-nil, makes Write block until it is closed (or the pty
 	// is), like a child that stopped reading its stdin. Set before use.
@@ -103,10 +104,10 @@ func (f *fakePty) sentToChild() string {
 	return f.written.String()
 }
 
-func (f *fakePty) Resize(cols, rows int) error {
+func (f *fakePty) Resize(cols, rows, xpx, ypx int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.cols, f.rows = cols, rows
+	f.cols, f.rows, f.xpx, f.ypx = cols, rows, xpx, ypx
 	return nil
 }
 
@@ -137,7 +138,8 @@ type fakeScreen struct {
 	snapPanic  bool  // when set, the next SnapshotInto panics and clears it
 	closed     bool  // set by Close, so tests can assert a pane closed its screen
 	title      string
-	clip       string // pending OSC 52 text, see setClipboard
+	clip       string   // pending OSC 52 text, see setClipboard
+	graphics   []string // image commands, see setGraphics
 }
 
 // setTitle simulates the program setting its window title (OSC 0/2).
@@ -409,6 +411,22 @@ func (s *fakeScreen) TakeClipboard() string {
 	text := s.clip
 	s.clip = ""
 	return text
+}
+
+// setGraphics simulates the pane's app sending image commands.
+func (s *fakeScreen) setGraphics(chunks ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.graphics = append(s.graphics, chunks...)
+}
+
+func (s *fakeScreen) Graphics(since uint64) (chunks [][]byte, last uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.graphics[since:] {
+		chunks = append(chunks, []byte(c))
+	}
+	return chunks, uint64(len(s.graphics))
 }
 
 func (srv *Server) hasClients() bool {
