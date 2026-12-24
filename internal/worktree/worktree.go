@@ -40,6 +40,9 @@ func home(dir string) (string, error) {
 	} else if err != nil {
 		return "", fmt.Errorf("%s is not in a git repository", dir)
 	}
+	if strings.HasPrefix(out, "--") { // it did not know the option
+		return "", errors.New("this git is too old: a copy needs 2.31 or later")
+	}
 	common := filepath.FromSlash(out)
 	if filepath.Base(common) == ".git" {
 		return filepath.Dir(common), nil
@@ -53,9 +56,17 @@ func home(dir string) (string, error) {
 	return common, nil
 }
 
-// place is where the worktree called name goes: next to home, and for a submodule
-// next to the outermost repository, which would see it as a change.
-func place(home, name string) string {
+// place is where a worktree called name that is made from dir goes: next to home,
+// and for a submodule next to the outermost repository, which would see it as a
+// change.
+func place(dir, home, name string) string {
+	if _, err := os.Lstat(filepath.Join(home, ".git")); err != nil {
+		// Only the repository is known, which can be anywhere. From one of the
+		// worktrees made here, the new one goes next to it.
+		if siblings := filepath.Dir(Root(dir)); strings.HasSuffix(siblings, "-worktrees") {
+			return filepath.Join(siblings, name)
+		}
+	}
 	base := strings.TrimSuffix(filepath.Base(home), ".git")
 	for {
 		super, err := git(home, "rev-parse", "--show-superproject-working-tree")
@@ -74,11 +85,12 @@ func Taken(dir, name string) bool {
 	if err != nil {
 		return false
 	}
-	if _, err := os.Lstat(place(h, name)); err == nil {
+	if _, err := os.Lstat(place(dir, h, name)); err == nil {
 		return true
 	}
-	_, err = git(dir, "rev-parse", "--verify", "--quiet", "refs/heads/"+name)
-	return err == nil
+	// Also a branch below it: with docs/readme there can be no docs.
+	found, err := git(dir, "for-each-ref", "--count=1", "refs/heads/"+name)
+	return err == nil && found != ""
 }
 
 // Create makes a worktree called name on a new branch of that name, from the
@@ -98,7 +110,7 @@ func Create(dir, name string) (Tree, error) {
 	if Taken(dir, name) {
 		return Tree{}, fmt.Errorf("there is already a branch or a worktree called %q", name)
 	}
-	t := Tree{Root: place(h, name), Branch: name, repo: h, commit: commit}
+	t := Tree{Root: place(dir, h, name), Branch: name, repo: h, commit: commit}
 	t.Dir = t.Root
 	// The branch first and by itself: if this works it is ours, and can be taken
 	// back if the rest fails.

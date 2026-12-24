@@ -97,6 +97,27 @@ func TestAgentFormOffersNeighbours(t *testing.T) {
 	}
 }
 
+func TestAgentFormHomePath(t *testing.T) {
+	ws := workspace(t)
+	t.Setenv("HOME", ws)
+	f := formIn(filepath.Join(ws, "api"))
+	press(f, up)
+	typeIn(f, "~/")
+	if len(f.matches) != 4 || f.matches[1] != filepath.Join(ws, "api") {
+		t.Fatalf("~/ offers %q", f.matches)
+	}
+}
+
+// A name taken by somebody else while the form is open does not block it.
+func TestAgentFormRetries(t *testing.T) {
+	ws := workspace(t)
+	f := formIn(filepath.Join(ws, "api"))
+	f.failed(errors.New("already exists"), []protocol.AgentInfo{{Name: "api", State: "idle"}})
+	if n := f.agent(); n.Name != "api-2" || f.err == nil {
+		t.Fatalf("agent = %+v, err %v", n, f.err)
+	}
+}
+
 func TestAgentFormOwnCopy(t *testing.T) {
 	ws := workspace(t)
 	api := filepath.Join(ws, "api")

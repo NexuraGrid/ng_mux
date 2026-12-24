@@ -84,7 +84,7 @@ func hasAgent(running []protocol.AgentInfo, name string) bool {
 func expandHome(dir string) string {
 	if dir == "~" || strings.HasPrefix(dir, "~/") || strings.HasPrefix(dir, `~\`) {
 		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, dir[1:])
+			return home + dir[1:] // with the separator it may end in
 		}
 	}
 	return dir

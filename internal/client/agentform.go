@@ -50,6 +50,13 @@ type agentForm struct {
 	busy bool
 }
 
+// failed notes why the agent did not start. The next try looks again at which
+// names are free.
+func (f *agentForm) failed(err error, running []protocol.AgentInfo) {
+	f.err, f.running = err, running
+	clear(f.taken)
+}
+
 func newAgentForm(places protocol.AgentPlaces, running []protocol.AgentInfo) *agentForm {
 	dirs := places.Dirs
 	if wd, err := os.Getwd(); err == nil {

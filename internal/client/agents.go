@@ -376,12 +376,15 @@ func fillAgentForm(br *inReader, area *popupArea, d agentDaemon, running []proto
 		f.busy = true
 		area.draw(f.popup)
 		name, err := d.start(f.agent())
-		f.busy, f.err = false, err
+		f.busy = false
 		if err == nil {
-			if f.accepts != places.Accepts {
-				exec(fmt.Sprintf("agent allow %s %s", name, map[bool]string{true: "on", false: "off"}[f.accepts]))
-			}
+			// Always: the form may not know what the daemon does by itself.
+			exec(fmt.Sprintf("agent allow %s %s", name, map[bool]string{true: "on", false: "off"}[f.accepts]))
 			return name, nil
 		}
+		if now, lost := d.list(); lost == nil {
+			running = now
+		}
+		f.failed(err, running)
 	}
 }

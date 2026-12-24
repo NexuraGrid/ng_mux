@@ -34,7 +34,8 @@ const agentUsage = `ngmux agent - coding agents running in panes
                              start an agent in a window of its own, in this
                              folder or in FOLDER, and tell it TEXT. --worktree
                              gives it a copy of the repository on a new branch,
-                             both called NAME. Easier: Ctrl-b a, then n
+                             both called NAME. A single word is the name, a
+                             phrase is the text. Easier: Ctrl-b a, then n
   ngmux agent list [--json]  list agents: state, quota used, where they are
   ngmux agent read NAME [--lines N]
                              print the last lines of the agent's pane (50)

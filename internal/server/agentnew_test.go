@@ -188,6 +188,18 @@ func TestAgentNewFromUnknownAgent(t *testing.T) {
 	}
 }
 
+func TestAgentNewShowsNoControlCharacters(t *testing.T) {
+	srv, _, _ := setupSession(t)
+	dir := filepath.Join(t.TempDir(), "a\x1b[2Jb")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := exec(t, srv, "agent new x --kind claude --dir '"+dir+"'")
+	if out += exec(t, srv, "agent list"); strings.Contains(out, "\x1b") {
+		t.Fatalf("got %q", out)
+	}
+}
+
 func TestAgentNewNotInstalled(t *testing.T) {
 	srv, ff, _ := setupSession(t)
 	srv.findAgent = func(string) (string, error) { return "", errors.New("no") }

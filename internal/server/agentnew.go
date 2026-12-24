@@ -23,6 +23,7 @@ const maxAgents = 12
 
 // startable are the agents ngmux can start: those that take what to do as their
 // last argument, and whose name is also that of their program.
+// internal/client has the same list, agentKinds.
 var startable = []string{"claude", "codex"}
 
 // agentNew is `agent new NAME --kind KIND --dir DIR [--role ROLE] [--text TEXT]
@@ -72,7 +73,7 @@ func (s *Server) agentNew(args []string) (string, error) {
 	s.markDirty(sess)
 	s.resetAllClients()
 
-	out := fmt.Sprintf("Started %s (%s) in %s.", name, kind, dir)
+	out := fmt.Sprintf("Started %s (%s) in %s.", name, kind, printable(dir))
 	if by == "" {
 		return out, nil
 	}
@@ -148,7 +149,7 @@ func (s *Server) openAgent(self, name, text string, flags map[string]string) (se
 		sess.cur = cur // the user did not ask for it here
 	}
 	for _, p := range w.panes {
-		p.agent = &agent{name: name, named: true, kind: kind, role: printable(flags["role"]), dir: dir, repo: repoOf(dir),
+		p.agent = &agent{name: name, named: true, kind: kind, role: printable(flags["role"]), dir: printable(dir), repo: repoOf(dir),
 			state: agentUnknown, since: time.Now(), usage: -1, mail: mail{accepts: s.opts.agentTasks}}
 	}
 	return sess, by, nil

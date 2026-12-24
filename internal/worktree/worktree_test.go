@@ -58,7 +58,8 @@ func TestCreateAndRemove(t *testing.T) {
 	if _, err := Create(dir, "fix-login"); err == nil {
 		t.Fatal("a name in use was taken again")
 	}
-	if !Taken(dir, "fix-login") || Taken(dir, "other") {
+	runGit(t, dir, "branch", "docs/readme") // git cannot have docs as well
+	if !Taken(dir, "fix-login") || !Taken(dir, "docs") || Taken(dir, "doc") || Taken(dir, "other") {
 		t.Fatal("Taken is wrong")
 	}
 	if err := w.Remove(); err != nil {
@@ -180,6 +181,7 @@ func TestCreateOutsideOfOtherRepositories(t *testing.T) {
 	if err != nil || w.Root != filepath.Join(base, "lib-worktrees", "job") {
 		t.Fatalf("submodule: %+v, %v", w, err)
 	}
+	nextTo(t, w)
 	if err := w.Remove(); err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +192,20 @@ func TestCreateOutsideOfOtherRepositories(t *testing.T) {
 	if w, err = Create(filepath.Join(base, "work"), "job"); err != nil || w.Root != filepath.Join(base, "work-worktrees", "job") {
 		t.Fatalf("git folder elsewhere: %+v, %v", w, err)
 	}
+	nextTo(t, w)
 	if err := w.Remove(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// nextTo checks that a copy made from w goes next to it, and can be taken back.
+func nextTo(t *testing.T, w Tree) {
+	t.Helper()
+	second, err := Create(w.Dir, "second")
+	if err != nil || filepath.Dir(second.Root) != filepath.Dir(w.Root) {
+		t.Fatalf("from a copy: %+v, %v, want it next to %s", second, err, w.Root)
+	}
+	if err := second.Remove(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -200,6 +215,27 @@ func TestCreateWithoutGit(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	if _, err := Create(dir, "x"); err == nil || !strings.Contains(err.Error(), "git is not installed") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// Git before 2.31 repeats an option it does not know instead of failing.
+func TestCreateWithOldGit(t *testing.T) {
+	dir := repo(t)
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := "#!/bin/sh\ncase \"$*\" in *--path-format=absolute*) echo --path-format=absolute; echo .git; exit 0;; esac\nexec " + real + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if _, err := Create(dir, "one"); err == nil || !strings.Contains(err.Error(), "2.31") {
+		t.Fatalf("err = %v", err)
+	}
+	if got := runGit(t, dir, "branch", "--list", "one"); got != "" {
+		t.Fatalf("a branch was left behind: %q", got)
 	}
 }
 
