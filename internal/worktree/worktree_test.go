@@ -127,6 +127,44 @@ func TestCreateErrors(t *testing.T) {
 	}
 }
 
+// Git can fail with part of the work done: nothing of it may stay.
+func TestCreateCleansUpAfterGit(t *testing.T) {
+	left := func(t *testing.T, dir string) {
+		t.Helper()
+		if _, err := Create(dir, "one"); err == nil {
+			t.Fatal("no error")
+		}
+		if got := runGit(t, dir, "branch", "--list", "one"); got != "" {
+			t.Errorf("the branch stayed: %q", got)
+		}
+		if _, err := os.Stat(filepath.Join(dir+"-worktrees", "one")); !os.IsNotExist(err) {
+			t.Errorf("the folder stayed: %v", err)
+		}
+	}
+	t.Run("a hook fails", func(t *testing.T) {
+		dir := repo(t)
+		if err := os.MkdirAll(filepath.Join(dir, ".git", "hooks"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".git", "hooks", "post-checkout"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		left(t, dir)
+	})
+	t.Run("no room for the folder", func(t *testing.T) {
+		dir := repo(t)
+		if err := os.WriteFile(dir+"-worktrees", nil, 0o644); err != nil { // a file is in its place
+			t.Fatal(err)
+		}
+		if _, err := Create(dir, "one"); err == nil {
+			t.Fatal("no error")
+		}
+		if got := runGit(t, dir, "branch", "--list", "one"); got != "" {
+			t.Errorf("the branch stayed: %q", got)
+		}
+	})
+}
+
 // Remove must never lose work.
 func TestRemoveKeepsWork(t *testing.T) {
 	dir := repo(t)

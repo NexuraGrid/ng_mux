@@ -86,8 +86,17 @@ func Create(dir, name string) (Tree, error) {
 	}
 	t := Tree{Root: place(h, name), Branch: name, repo: h, commit: commit}
 	t.Dir = t.Root
-	if _, err := git(dir, "worktree", "add", "--quiet", "-b", name, t.Root, commit); err != nil {
-		return Tree{}, fmt.Errorf("git worktree: %w", err)
+	// The branch first and by itself: if this works it is ours, and can be taken
+	// back if the rest fails.
+	if _, err := git(dir, "branch", "--no-track", name, commit); err != nil {
+		return Tree{}, fmt.Errorf("git branch: %w", err)
+	}
+	if _, err := git(dir, "worktree", "add", "--quiet", t.Root, name); err != nil {
+		err = fmt.Errorf("git worktree: %w", err)
+		if undo := t.Remove(); undo != nil {
+			err = fmt.Errorf("%w (part of %s stays: %v)", err, t.Root, undo)
+		}
+		return Tree{}, err
 	}
 	if sub, err := git(dir, "rev-parse", "--show-prefix"); err == nil && sub != "" {
 		in := filepath.Join(t.Root, filepath.FromSlash(sub))
@@ -101,8 +110,10 @@ func Create(dir, name string) (Tree, error) {
 // Remove takes back a worktree nobody worked in. It fails if there are changes in
 // it, and keeps the branch if it has commits of its own.
 func (t Tree) Remove() error {
-	if _, err := git(t.repo, "worktree", "remove", t.Root); err != nil {
-		return err
+	if _, err := os.Stat(t.Root); err == nil { // it may never have been made
+		if _, err := git(t.repo, "worktree", "remove", t.Root); err != nil {
+			return err
+		}
 	}
 	_ = os.Remove(filepath.Dir(t.Root)) // only if it is empty
 	if tip, err := git(t.repo, "rev-parse", "refs/heads/"+t.Branch); err != nil || tip != t.commit {
