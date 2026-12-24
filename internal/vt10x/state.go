@@ -84,6 +84,7 @@ type Glyph struct {
 	Char   rune
 	Mode   int16
 	FG, BG Color
+	Marks  Marks // combining marks over Char
 }
 
 type line []Glyph
@@ -790,6 +791,12 @@ func (t *State) setAttr(attr []int) {
 			}
 		case 49:
 			t.cur.Attr.BG = DefaultBG
+		case 58: // underline color, not supported: skip its arguments
+			if i+1 < len(attr) && attr[i+1] == 5 {
+				i += 2
+			} else if i+1 < len(attr) && attr[i+1] == 2 {
+				i += 4
+			}
 		default:
 			if between(a, 30, 37) {
 				t.cur.Attr.FG = Color(a - 30)

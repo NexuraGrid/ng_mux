@@ -93,6 +93,8 @@ type Cell struct {
 	// Wrap marks the last cell of a row whose line continues on the next row
 	// (the terminal wrapped it, the program sent no line break).
 	Wrap bool
+	// Marks are the combining marks drawn over Ch.
+	Marks vt10x.Marks
 }
 
 func blankCell() Cell { return Cell{Ch: ' ', FG: ColorDefault, BG: ColorDefault, Width: 1} }
@@ -591,6 +593,7 @@ func (t *Term) pushHistory(g []vt10x.Glyph) {
 			if row[i].Ch = gl.Char; gl.Char == 0 {
 				row[i].Ch = ' '
 			}
+			row[i].Marks = gl.Marks
 		}
 	}
 	t.histBuf[slot] = row
@@ -599,7 +602,7 @@ func (t *Term) pushHistory(g []vt10x.Glyph) {
 // plainBlank reports whether g would convert to blankCell(): an empty or
 // space glyph with default colors and no visible attribute.
 func plainBlank(g vt10x.Glyph) bool {
-	if g.Char != 0 && g.Char != ' ' {
+	if g.Marks != 0 || g.Char != 0 && g.Char != ' ' {
 		return false
 	}
 	if g.Mode == 0 && g.FG == vt10x.DefaultFG && g.BG == vt10x.DefaultBG {
@@ -623,7 +626,7 @@ func toCell(g vt10x.Glyph) Cell {
 	if g.Mode&vt10x.AttrWide != 0 {
 		width = 2
 	}
-	return Cell{Ch: ch, FG: fg, BG: bg, Attr: attr, Width: width, Wrap: g.Mode&vt10x.AttrWrap != 0}
+	return Cell{Ch: ch, FG: fg, BG: bg, Attr: attr, Width: width, Wrap: g.Mode&vt10x.AttrWrap != 0, Marks: g.Marks}
 }
 
 // convColor maps a vt10x.Color to our uint32 encoding.

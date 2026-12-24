@@ -15,6 +15,7 @@ import (
 
 	"github.com/MauricioJC3/ng_mux/internal/layout"
 	"github.com/MauricioJC3/ng_mux/internal/theme"
+	"github.com/MauricioJC3/ng_mux/internal/vt10x"
 	"github.com/MauricioJC3/ng_mux/internal/vterm"
 )
 
@@ -26,6 +27,7 @@ type Cell struct {
 	BG    uint32
 	Attr  uint16
 	Width uint8
+	Marks vt10x.Marks // combining marks drawn over Ch
 }
 
 var blank = Cell{Ch: ' ', FG: vterm.ColorDefault, BG: vterm.ColorDefault, Width: 1}
@@ -243,7 +245,7 @@ func ComposeThemedInto(dst *Frame, cols, rows int, panes []PaneView, status []St
 				} else {
 					sc = vterm.Cell{Ch: ' ', FG: vterm.ColorDefault, BG: vterm.ColorDefault, Width: 1}
 				}
-				cell := Cell{Ch: sc.Ch, FG: sc.FG, BG: sc.BG, Attr: sc.Attr, Width: sc.Width}
+				cell := Cell{Ch: sc.Ch, FG: sc.FG, BG: sc.BG, Attr: sc.Attr, Width: sc.Width, Marks: sc.Marks}
 				if p.Sel != nil && p.Sel.contains(col, row, r.W) {
 					cell.Attr ^= vterm.AttrReverse
 				}
@@ -626,6 +628,18 @@ func Paint(prev, next *Frame) []byte {
 			if nc.Width == 2 {
 				curX = x + 2 // the terminal advanced two columns
 			}
+			if nc.Marks != 0 {
+				var marks [3]rune
+				for _, m := range nc.Marks.Runes(marks[:0]) {
+					b.WriteRune(m)
+				}
+				if ch != vt10x.Placeholder {
+					// Terminals disagree on how wide some marks make a
+					// character (an emoji variation selector): place the
+					// next cell explicitly.
+					curX, curY = -1, -1
+				}
+			}
 		}
 	}
 
@@ -666,7 +680,7 @@ func bridge(b *bytes.Buffer, f *Frame, x0, x1, y int, fg, bg uint32, attr uint16
 		if c.Ch == 0 {
 			c.Ch = ' '
 		}
-		if c.Ch >= utf8.RuneSelf || c.Width != 1 || c.FG != fg || c.BG != bg || c.Attr != attr {
+		if c.Ch >= utf8.RuneSelf || c.Marks != 0 || c.Width != 1 || c.FG != fg || c.BG != bg || c.Attr != attr {
 			return false
 		}
 		text[x-x0] = byte(c.Ch)

@@ -5,9 +5,8 @@ package vt10x
 //
 // It is deliberately conservative. Anything outside a well-known wide range is
 // treated as one column, exactly as before, so this can only ever line up
-// better with a real terminal, never worse. Zero-width combining marks are also
-// treated as one column (unchanged behaviour) — folding them into the preceding
-// cell would need multi-rune cells, which the grid does not have.
+// better with a real terminal, never worse. Combining marks count as one column
+// here, but the grid never asks: it stores them in the cell before (see Marks).
 func RuneWidth(r rune) int {
 	if r < 0x1100 {
 		return 1

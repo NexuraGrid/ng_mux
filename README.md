@@ -39,6 +39,7 @@ Working now:
   the cursor shape it picks (block, underline, bar); detaching restores your
   terminal's default cursor
 - **double-width characters** (CJK, emoji) render across two columns in panes and the status bar
+- **combining marks** (accents, emoji variation selectors) stay on their character
 - **config file** (`~/.config/ngmux/ngmux.conf`): custom prefix key, key
   bindings, history limit, default shell, status-bar colours
 - **command layer**: `ngmux <command> [args]` scripts the running server
