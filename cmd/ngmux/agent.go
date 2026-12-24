@@ -131,19 +131,15 @@ func agentInstall(sub string, args []string, in io.Reader, out io.Writer) error 
 	}
 	kind := kinds[0]
 
-	var (
-		c   *agenthook.Change
-		err error
-	)
-	if sub == "install" {
-		var self string
-		if self, err = selfCommand(); err != nil {
-			return err
-		}
-		c, err = agenthook.Install(kind, self)
-	} else {
-		c, err = agenthook.Uninstall(kind)
+	self, err := selfCommand()
+	if err != nil {
+		return err
 	}
+	prepare := agenthook.Install
+	if sub == "uninstall" {
+		prepare = agenthook.Uninstall
+	}
+	c, err := prepare(kind, self)
 	if err != nil {
 		return err
 	}

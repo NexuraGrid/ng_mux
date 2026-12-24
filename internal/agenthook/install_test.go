@@ -102,7 +102,7 @@ func TestInstallKeepsUserSettings(t *testing.T) {
 			t.Errorf("%s: %d hooks after moving ngmux, want %d", kind, n, len(events[kind]))
 		}
 
-		c, err = Uninstall(kind)
+		c, err = Uninstall(kind, `"/opt/my apps/mux"`)
 		apply(t, c, err)
 		if got := read(t, path); got != userSettings {
 			t.Errorf("%s: uninstall left\n%s\nwant\n%s", kind, got, userSettings)
@@ -110,7 +110,7 @@ func TestInstallKeepsUserSettings(t *testing.T) {
 		if read(t, c.Backup()) != userSettings {
 			t.Errorf("%s: the backup is no longer the user's own file", kind)
 		}
-		c, err = Uninstall(kind)
+		c, err = Uninstall(kind, `"/opt/my apps/mux"`)
 		if err != nil || !c.Empty() {
 			t.Errorf("%s: uninstalling twice changes the file (%v)", kind, err)
 		}
@@ -124,7 +124,7 @@ func TestInstallStatusline(t *testing.T) {
 	if !c.Statusline || !strings.Contains(read(t, path), "ngmux agent statusline claude") {
 		t.Errorf("no status line in a new file: %+v", c)
 	}
-	c, err = Uninstall(Claude)
+	c, err = Uninstall(Claude, "ngmux")
 	apply(t, c, err)
 	if got := read(t, path); got != "{}\n" {
 		t.Errorf("uninstall left %q", got)
@@ -165,33 +165,53 @@ func TestInstallKeepsComposedCommands(t *testing.T) {
 	if got := read(t, path); !strings.Contains(got, "notify-send") || !strings.Contains(got, "mybar") {
 		t.Errorf("install dropped a command of the user:\n%s", got)
 	}
-	c, err = Uninstall(Claude)
+	c, err = Uninstall(Claude, "ngmux")
 	apply(t, c, err)
 	if got := read(t, path); got != content {
 		t.Errorf("uninstall left\n%s", got)
 	}
 }
 
-func TestInstallRepeatedKeyAndNull(t *testing.T) {
-	path := config(t, Claude, `{"hooks": {"Stop": [1], "Stop": []}, "statusLine": null}`)
+func TestInstallNullStatusline(t *testing.T) {
+	config(t, Claude, `{"statusLine": null}`)
 	c, err := Install(Claude, "ngmux")
 	apply(t, c, err)
-	var got struct {
-		Hooks map[string][]json.RawMessage
-	}
-	if err := json.Unmarshal([]byte(read(t, path)), &got); err != nil || !strings.Contains(string(got.Hooks["Stop"][0]), "agent hook") {
-		t.Errorf("the hook is not where the agent reads it (%v): %s", err, read(t, path))
-	}
 	if !c.Statusline {
 		t.Error("a null status line was taken for one of the user's")
 	}
 }
 
+func TestOurs(t *testing.T) {
+	is := ours(Claude, "hook", `"/opt/my apps/mux"`)
+	for command, want := range map[string]bool{
+		`ngmux agent hook claude`:                        true,
+		`"/opt/my apps/mux" agent hook claude`:           true,
+		`"C:/Program Files/ngmux.exe" agent hook claude`: true,
+		`/home/u/bin/ngmux-dev agent hook claude`:        true,
+		`mytool agent hook claude`:                       false,
+		`"/opt/other/mux" agent hook claude`:             false,
+		`/opt/ngmux/other agent hook claude`:             false,
+		`notify-ngmux agent hook claude`:                 false,
+		`x;ngmux agent hook claude`:                      false,
+		`notify done; ngmux agent hook claude`:           false,
+		`ngmux agent hook claude --mine`:                 false,
+		`ngmux agent hook codex`:                         false,
+	} {
+		if is(command) != want {
+			t.Errorf("ours(%s) = %v", command, !want)
+		}
+	}
+}
+
 func TestInstallLeavesWhatItCannotRead(t *testing.T) {
-	for _, content := range []string{"// comment\n{}", `[]`, `{"hooks": []}`, `{"hooks": {"Stop": 3}}`, `{} trailing`} {
+	for _, content := range []string{"// comment\n{}", `[]`, `{"hooks": []}`, `{"hooks": {"Stop": 3}}`, `{} trailing`,
+		`{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "ngmux agent hook claude"}]}], "Stop": [1]}}`} {
 		path := config(t, Claude, content)
 		if _, err := Install(Claude, "ngmux"); err == nil {
 			t.Errorf("%s: no error", content)
+		}
+		if _, err := Uninstall(Claude, "ngmux"); err == nil && !strings.HasPrefix(content, `{"hooks": {"Stop": 3`) {
+			t.Errorf("%s: no error on uninstall", content)
 		}
 		if got := read(t, path); got != content {
 			t.Errorf("%s: became %s", content, got)

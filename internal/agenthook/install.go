@@ -104,12 +104,12 @@ func configPath(kind string, getenv func(string) string, home string) string {
 // Install prepares adding ngmux's hooks for kind to the user's configuration.
 // ngmux is how a shell runs this program. Nothing the user has is touched, and
 // hooks from an earlier Install are replaced.
-func Install(kind, ngmux string) (*Change, error) { return prepare(kind, ngmux) }
+func Install(kind, ngmux string) (*Change, error) { return prepare(kind, ngmux, true) }
 
 // Uninstall prepares removing them.
-func Uninstall(kind string) (*Change, error) { return prepare(kind, "") }
+func Uninstall(kind, ngmux string) (*Change, error) { return prepare(kind, ngmux, false) }
 
-func prepare(kind, ngmux string) (*Change, error) {
+func prepare(kind, ngmux string, install bool) (*Change, error) {
 	if err := CheckKind(kind); err != nil {
 		return nil, err
 	}
@@ -126,7 +126,7 @@ func prepare(kind, ngmux string) (*Change, error) {
 	c.old, err = os.ReadFile(c.Path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		if ngmux == "" {
+		if !install {
 			return c, nil
 		}
 	case err != nil:
@@ -138,18 +138,24 @@ func prepare(kind, ngmux string) (*Change, error) {
 		}
 		c.mode = st.Mode().Perm()
 	}
-	if err := c.edit(kind, ngmux); err != nil {
+	if err := c.edit(kind, ngmux, install); err != nil {
 		return nil, fmt.Errorf("%s: %w", c.Path, err)
 	}
 	return c, nil
 }
 
-// ours matches the commands Install writes, whole, wherever ngmux was then and
-// whatever its file was called. A longer command that also runs ngmux is the
-// user's.
-func ours(kind, what string) *regexp.Regexp {
-	return regexp.MustCompile("^(\"[^\"]+\"|[^\\s\"'|&;<>()$`]+) agent " + what + " " + kind + "$")
+// ours returns whether a command is one that Install writes: the whole of it,
+// run by this ngmux or by one that was elsewhere (ngmux.exe, ngmux-dev). A
+// longer command that also runs ngmux is the user's.
+func ours(kind, what, ngmux string) func(command string) bool {
+	tail := " agent " + what + " " + kind
+	return func(command string) bool {
+		prog, ok := strings.CutSuffix(command, tail)
+		return ok && (prog == ngmux || ngmuxProgram.MatchString(prog))
+	}
 }
+
+var ngmuxProgram = regexp.MustCompile("^(\"([^\"]*[/\\\\])?ngmux[^/\\\\\"]*\"|([^\\s\"'|&;<>()$`]*[/\\\\])?ngmux[^/\\\\\\s\"'|&;<>()$`]*)$")
 
 type handler struct {
 	Type    string `json:"type"`
@@ -157,9 +163,9 @@ type handler struct {
 	Timeout int    `json:"timeout,omitempty"`
 }
 
-// edit computes c.new from c.old: ngmux's entries out, then in again unless
-// ngmux is "".
-func (c *Change) edit(kind, ngmux string) error {
+// edit computes c.new from c.old: ngmux's entries out, then in again to
+// install.
+func (c *Change) edit(kind, ngmux string, install bool) error {
 	root := object{}
 	if len(bytes.TrimSpace(c.old)) > 0 {
 		if err := json.Unmarshal(c.old, &root); err != nil {
@@ -173,7 +179,7 @@ func (c *Change) edit(kind, ngmux string) error {
 			return fmt.Errorf(`"hooks" is not a JSON object, left as it is: %w`, err)
 		}
 	}
-	removed, err := removeHooks(&hooks, ours(kind, "hook"))
+	removed, err := removeHooks(&hooks, ours(kind, "hook", ngmux))
 	if err != nil {
 		return err
 	}
@@ -182,7 +188,7 @@ func (c *Change) edit(kind, ngmux string) error {
 	if kind == Claude {
 		var line handler
 		if raw, ok := root.get("statusLine"); ok && string(raw) != "null" {
-			if json.Unmarshal(raw, &line) == nil && ours(kind, "statusline").MatchString(line.Command) {
+			if json.Unmarshal(raw, &line) == nil && ours(kind, "statusline", ngmux)(line.Command) {
 				root.del("statusLine")
 				removed, c.Statusline = true, true
 			} else {
@@ -192,7 +198,7 @@ func (c *Change) edit(kind, ngmux string) error {
 	}
 
 	c.hadOurs = removed
-	if ngmux == "" {
+	if !install {
 		if !removed {
 			c.new = c.old
 			return nil
@@ -230,9 +236,9 @@ func (c *Change) edit(kind, ngmux string) error {
 	return err
 }
 
-// removeHooks drops the handlers whose command matches re, and the groups and
+// removeHooks drops the handlers whose command is ours, and the groups and
 // events that leaves empty. Everything else keeps its exact text.
-func removeHooks(hooks *object, re *regexp.Regexp) (removed bool, err error) {
+func removeHooks(hooks *object, isOurs func(string) bool) (removed bool, err error) {
 	for _, m := range append(object(nil), *hooks...) {
 		var groups []json.RawMessage
 		if json.Unmarshal(m.val, &groups) != nil {
@@ -253,7 +259,7 @@ func removeHooks(hooks *object, re *regexp.Regexp) (removed bool, err error) {
 			rest := []json.RawMessage{}
 			for _, h := range list {
 				var hd handler
-				if json.Unmarshal(h, &hd) == nil && re.MatchString(hd.Command) {
+				if json.Unmarshal(h, &hd) == nil && isOurs(hd.Command) {
 					continue
 				}
 				rest = append(rest, h)
@@ -294,10 +300,8 @@ type member struct {
 	val json.RawMessage
 }
 
-// index is where key is, or -1. Of a repeated key the last one counts, as it
-// does for the agents.
 func (o object) index(key string) int {
-	for i := len(o) - 1; i >= 0; i-- {
+	for i := range o {
 		if o[i].key == key {
 			return i
 		}
@@ -343,6 +347,11 @@ func (o *object) UnmarshalJSON(data []byte) error {
 		key, err := dec.Token()
 		if err != nil {
 			return err
+		}
+		if o.index(key.(string)) >= 0 {
+			// Only one of them counts for the agent. Which one to edit is for
+			// the user to say.
+			return fmt.Errorf("%q is there twice", key)
 		}
 		var val json.RawMessage
 		if err := dec.Decode(&val); err != nil {

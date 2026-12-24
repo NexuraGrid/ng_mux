@@ -588,6 +588,20 @@ func paneText(view *vterm.Frozen, n int) string {
 	return strings.Join(lines, "\n")
 }
 
+// showSession moves cl to sess, under whatever name it has by now. It reports
+// false if sess is gone.
+func (s *Server) showSession(cl *client, sess *session) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for name, other := range s.sessions {
+		if other == sess {
+			cl.setSession(name)
+			return true
+		}
+	}
+	return false
+}
+
 // agentFocus shows the agent's pane to cl, whatever session it is in. It is the
 // only agent command that moves the view.
 func (s *Server) agentFocus(cl *client, args []string) error {
@@ -609,11 +623,10 @@ func (s *Server) agentFocus(cl *client, args []string) error {
 	}); err != nil {
 		return err
 	}
-	if s.sessionByName(name) != target { // renamed or closed just now
-		return fmt.Errorf("the session of %q changed, try again", args[0])
-	}
 	if cl.session() != name {
-		cl.setSession(name)
+		if !s.showSession(cl, target) {
+			return fmt.Errorf("the session of %q just ended", args[0])
+		}
 		cl.mouse = mouseState{} // a half-finished drag belongs to the old session
 		s.fitSessions()
 	}
