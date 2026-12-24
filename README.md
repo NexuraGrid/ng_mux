@@ -17,6 +17,9 @@ just kills the client — the daemon and your shells keep running.
 
 Working now:
 
+- **coding agents**: see which Claude Code or Codex is working and which one
+  waits for you, jump to it, and let them give each other tasks (see
+  [Coding agents](#coding-agents))
 - background daemon, auto-spawned on first `ngmux`
 - **multiple sessions**, each with **multiple windows**, each a tree of panes
   (`ngmux new -s NAME`, `Ctrl-b : new-session -s NAME`, `Ctrl-b m` for the
@@ -113,6 +116,20 @@ This replaces the program, but a server that is already running stays on the
 old version. Run `ngmux kill-server` and start ngmux again to finish the
 update; that **closes every session**, so save your work first. `ngmux version`
 prints the installed version, not the running server's.
+
+### Using Claude Code or Codex?
+
+Installing or updating ngmux does not touch your agents' settings. Connect each
+one once:
+
+```sh
+ngmux agent install claude   # shows the change and asks first
+ngmux agent install codex    # then open codex and trust the hooks with /hooks
+```
+
+Then start them inside ngmux and press `Ctrl-b a` to see them all. To let one
+take work from the others, press `t` on it there. More in
+[Coding agents](#coding-agents).
 
 ### Build from source
 
