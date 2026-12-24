@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -86,8 +88,12 @@ type pane struct {
 	onOutput func()
 
 	// uid tells this pane apart from every other one of the daemon (id is only
-	// unique within a session). Set by the session.
+	// unique within a session). The child has it in NGMUX_PANE.
 	uid uint64
+
+	// agent is the coding agent running in the pane, nil if none said so.
+	// Guarded by the session's mu.
+	agent *agent
 
 	// logf reports unusual daemon-side conditions tied to this pane (a
 	// recovered emulator panic, a pump goroutine that itself panicked) so
@@ -101,7 +107,8 @@ type pane struct {
 // platform default) and wires an emulator with the given scrollback limit. It
 // is the production paneFactory.
 func startPane(id layout.PaneID, cols, rows int, shell []string, histLimit int) (*pane, error) {
-	cfg := ptyx.Config{Cols: cols, Rows: rows}
+	uid := paneUID.Add(1)
+	cfg := ptyx.Config{Cols: cols, Rows: rows, Env: paneEnviron(os.Environ(), uid)}
 	if len(shell) > 0 {
 		cfg.Prog, cfg.Args = shell[0], shell[1:]
 	}
@@ -111,7 +118,22 @@ func startPane(id layout.PaneID, cols, rows int, shell []string, histLimit int) 
 	}
 	vt := vterm.New(cols, rows, pt)
 	vt.SetHistoryLimit(histLimit)
-	return &pane{id: id, pt: pt, vt: vt}, nil
+	return &pane{id: id, pt: pt, vt: vt, uid: uid}, nil
+}
+
+// paneEnv names the variable that tells a pane's child, and whatever it starts,
+// which pane it runs in. Unlike the pane's place in the layout it never changes.
+const paneEnv = "NGMUX_PANE"
+
+// paneEnviron is the environment of a pane's child, from the daemon's own.
+func paneEnviron(base []string, uid uint64) []string {
+	env := make([]string, 0, len(base)+2)
+	for _, kv := range base {
+		if !strings.HasPrefix(kv, paneEnv+"=") {
+			env = append(env, kv)
+		}
+	}
+	return append(env, "TERM=xterm-256color", fmt.Sprintf("%s=%d", paneEnv, uid))
 }
 
 // maxWriteChunk bounds how many bytes pump feeds the emulator per vt.Write

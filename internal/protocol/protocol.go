@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"time"
 )
 
 // Type identifies the kind of a Message.
@@ -87,6 +88,43 @@ type SessionInfo struct {
 	Windows  int    `json:"windows"`
 	Panes    int    `json:"panes"`
 	Attached bool   `json:"attached"`
+}
+
+// AgentInfo is one coding agent in the reply to `agent list --json`.
+type AgentInfo struct {
+	Pane       uint64 `json:"pane"` // the pane's NGMUX_PANE
+	Name       string `json:"name"`
+	Kind       string `json:"kind,omitempty"`
+	Account    string `json:"account,omitempty"`
+	Role       string `json:"role,omitempty"`
+	State      string `json:"state"`
+	Since      int64  `json:"since"`               // Unix seconds the state last changed
+	Usage      *int   `json:"usage,omitempty"`     // percent of the quota used, if known
+	ResetsAt   int64  `json:"resets_at,omitempty"` // Unix seconds the quota resets, if known
+	Session    string `json:"session"`
+	Window     int    `json:"window"`
+	WindowName string `json:"window_name"`
+	Index      int    `json:"index"` // position of the pane in its window
+}
+
+// Age is how long the agent has been in its state, as "42s", "5m" or "3h".
+func (a AgentInfo) Age(now time.Time) string {
+	switch s := max(now.Unix()-a.Since, 0); {
+	case s < 60:
+		return fmt.Sprintf("%ds", s)
+	case s < 3600:
+		return fmt.Sprintf("%dm", s/60)
+	default:
+		return fmt.Sprintf("%dh", s/3600)
+	}
+}
+
+// UsageText is the quota used, as "72%", or "?" if unknown.
+func (a AgentInfo) UsageText() string {
+	if a.Usage == nil {
+		return "?"
+	}
+	return fmt.Sprintf("%d%%", *a.Usage)
 }
 
 // Message is the single envelope exchanged in both directions. Unused fields

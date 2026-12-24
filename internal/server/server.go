@@ -46,6 +46,10 @@ type Server struct {
 	order    []string
 	clients  map[*client]struct{}
 
+	// agentMu serializes giving names to agents, which must be unique across
+	// sessions. Taken before mu and any session's mu.
+	agentMu sync.Mutex
+
 	quitOnce sync.Once
 	done     chan struct{}
 	imgs     atomic.Int32  // attached clients whose terminal shows images

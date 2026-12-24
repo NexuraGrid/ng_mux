@@ -1,0 +1,351 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/MauricioJC3/ng_mux/internal/protocol"
+)
+
+func agentsOf(t testing.TB, srv *Server) []protocol.AgentInfo {
+	t.Helper()
+	var out []protocol.AgentInfo
+	if err := json.Unmarshal([]byte(exec(t, srv, "agent list --json")), &out); err != nil {
+		t.Fatalf("agent list --json: %v", err)
+	}
+	return out
+}
+
+func oneAgent(t testing.TB, srv *Server) protocol.AgentInfo {
+	t.Helper()
+	as := agentsOf(t, srv)
+	if len(as) != 1 {
+		t.Fatalf("got %d agents, want 1: %+v", len(as), as)
+	}
+	return as[0]
+}
+
+func execErr(t testing.TB, srv *Server, line, want string) {
+	t.Helper()
+	_, err := srv.execCommand(nil, line)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("execCommand(%q) error = %v, want it to mention %q", line, err, want)
+	}
+}
+
+// report runs `agent report` for a pane.
+func report(t testing.TB, srv *Server, fp *fakePane, args string) {
+	t.Helper()
+	exec(t, srv, fmt.Sprintf("agent report --pane %d %s", fp.p.uid, args))
+}
+
+func TestAgentRegisterAndList(t *testing.T) {
+	srv, ff, _ := setupSession(t)
+	uid := ff.last().p.uid
+	if got := exec(t, srv, "agent list --json"); got != "[]" {
+		t.Fatalf("empty list = %q, want []", got)
+	}
+	exec(t, srv, fmt.Sprintf("agent register backend --pane %d --kind claude --account personal --role writer", uid))
+	a := oneAgent(t, srv)
+	if a.Pane != uid || a.Name != "backend" || a.Kind != "claude" || a.Account != "personal" ||
+		a.Role != "writer" || a.State != "unknown" || a.Session != "0" || a.Usage != nil {
+		t.Fatalf("agent = %+v", a)
+	}
+	text := exec(t, srv, "agent list")
+	for _, want := range []string{"backend", "claude", "personal", "unknown", "0:0.0"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("agent list %q lacks %q", text, want)
+		}
+	}
+	// Registering the same pane again renames it and keeps its state.
+	report(t, srv, ff.last(), "--state working")
+	exec(t, srv, fmt.Sprintf("agent register api --pane %d", uid))
+	if a := oneAgent(t, srv); a.Name != "api" || a.Kind != "claude" || a.State != "working" {
+		t.Fatalf("after re-register: %+v", a)
+	}
+}
+
+func TestAgentRegisterRejects(t *testing.T) {
+	srv, ff, _ := setupSession(t)
+	first := ff.last().p.uid
+	exec(t, srv, "split-window")
+	second := ff.last().p.uid
+	exec(t, srv, fmt.Sprintf("agent register api --pane %d", first))
+	execErr(t, srv, fmt.Sprintf("agent register api --pane %d", second), "already")
+	execErr(t, srv, "agent register web --pane 999999", "no pane")
+	execErr(t, srv, "agent register web", "--pane")
+	execErr(t, srv, fmt.Sprintf("agent register --pane %d", second), "name")
+	execErr(t, srv, fmt.Sprintf(`agent register "a b" --pane %d`, second), "name")
+	execErr(t, srv, fmt.Sprintf("agent register web --pane %d --colour red", second), "--colour")
+	execErr(t, srv, "agent dance", "dance")
+	execErr(t, srv, fmt.Sprintf("agent report --pane %d --state happy", first), "happy")
+	execErr(t, srv, fmt.Sprintf("agent report --pane %d --usage lots", first), "usage")
+	if n := len(agentsOf(t, srv)); n != 1 {
+		t.Fatalf("%d agents after rejected commands, want 1", n)
+	}
+}
+
+func TestAgentReportRegistersByKind(t *testing.T) {
+	srv, ff, _ := setupSession(t)
+	report(t, srv, ff.last(), "--kind claude --state idle")
+	exec(t, srv, "split-window")
+	report(t, srv, ff.last(), "--kind claude --state working")
+	as := agentsOf(t, srv)
+	if len(as) != 2 || as[0].Name != "claude" || as[1].Name != "claude-2" {
+		t.Fatalf("agents = %+v, want claude and claude-2", as)
+	}
+	// Usage alone never makes an agent out of a pane.
+	exec(t, srv, "split-window")
+	report(t, srv, ff.last(), "--kind claude --usage 40")
+	if n := len(agentsOf(t, srv)); n != 2 {
+		t.Fatalf("a usage report registered an agent: %d", n)
+	}
+}
+
+func TestAgentReportFrom(t *testing.T) {
+	srv, ff, _ := setupSession(t)
+	fp := ff.last()
+	report(t, srv, fp, "--kind claude --state idle")
+	// A tool that finishes after an interrupt must not wake the agent up.
+	report(t, srv, fp, "--state working --from blocked")
+	if a := oneAgent(t, srv); a.State != "idle" {
+		t.Fatalf("state = %s, want idle", a.State)
+	}
+	report(t, srv, fp, "--state blocked")
+	report(t, srv, fp, "--state working --from blocked")
+	if a := oneAgent(t, srv); a.State != "working" {
+		t.Fatalf("state = %s, want working", a.State)
+	}
+}
+
+// A subagent keeps running tools while the main agent waits for permission.
+func TestAgentReportFor(t *testing.T) {
+	srv, ff, _ := setupSession(t)
+	fp := ff.last()
+	report(t, srv, fp, "--kind claude --state blocked --for Bash")
+	report(t, srv, fp, "--state working --from blocked --for sub1/Read")
+	if a := oneAgent(t, srv); a.State != "blocked" {
+		t.Fatalf("another tool unblocked the agent: %s", a.State)
+	}
+	report(t, srv, fp, "--state working --from blocked --for Bash")
+	if a := oneAgent(t, srv); a.State != "working" {
+		t.Fatalf("state = %s, want working", a.State)
+	}
+}
+
+func TestAgentReportIgnoresNestedSession(t *testing.T) {
+	srv, ff, _ := setupSession(t)
+	fp := ff.last()
+	report(t, srv, fp, "--kind claude --session a --state working")
+	// An agent started by this one inherits its NGMUX_PANE.
+	report(t, srv, fp, "--kind codex --session b --state working")
+	report(t, srv, fp, "--kind codex --session b --state idle --usage 90")
+	report(t, srv, fp, "--kind codex --session b --state exited")
+	a := oneAgent(t, srv)
+	if a.Kind != "claude" || a.State != "working" || a.Usage != nil {
+		t.Fatalf("nested agent changed its owner: %+v", a)
+	}
+	// Once the owner is idle, a new session in the pane takes over.
+	report(t, srv, fp, "--session a --state idle --usage 12")
+	report(t, srv, fp, "--kind codex --session c --state idle")
+	a = oneAgent(t, srv)
+	if a.Kind != "codex" || a.Name != "codex" || a.Usage != nil {
+		t.Fatalf("new session did not take over: %+v", a)
+	}
+	// The late goodbye of the previous session changes nothing.
+	report(t, srv, fp, "--kind claude --session a --state exited")
+	if a := oneAgent(t, srv); a.State != "idle" {
+		t.Fatalf("old session ended the new one: %+v", a)
+	}
+}
+
+func TestAgentExit(t *testing.T) {
+	srv, ff, _ := setupSession(t)
+	fp := ff.last()
+	report(t, srv, fp, "--kind claude --session a --state idle")
+	report(t, srv, fp, "--session a --state exited")
+	if n := len(agentsOf(t, srv)); n != 0 {
+		t.Fatalf("an agent nobody named is still listed after it exited: %d", n)
+	}
+	exec(t, srv, fmt.Sprintf("agent register api --pane %d", fp.p.uid))
+	report(t, srv, fp, "--session b --state idle")
+	report(t, srv, fp, "--session b --state exited")
+	if a := oneAgent(t, srv); a.Name != "api" || a.State != "exited" {
+		t.Fatalf("named agent = %+v, want api exited", a)
+	}
+}
+
+func TestAgentUsageAndMessage(t *testing.T) {
+	srv, ff, _ := setupSession(t)
+	fp := ff.last()
+	report(t, srv, fp, "--kind claude --state working")
+	report(t, srv, fp, "--usage 72.4 --resets-at 1766600000")
+	report(t, srv, fp, "--state idle --message 'done: \"two\" files\nall green'")
+	a := oneAgent(t, srv)
+	if a.Usage == nil || *a.Usage != 72 || a.ResetsAt != 1766600000 || a.State != "idle" {
+		t.Fatalf("agent = %+v", a)
+	}
+	if got := exec(t, srv, "agent read claude --last"); got != "done: \"two\" files\nall green" {
+		t.Fatalf("last message = %q", got)
+	}
+}
+
+func TestAgentRead(t *testing.T) {
+	srv, ff, _ := setupSession(t)
+	fp := ff.last()
+	fp.scr.fillCh = 'x'
+	report(t, srv, fp, "--kind claude --state idle")
+	got := strings.Split(exec(t, srv, "agent read claude --lines 3"), "\n")
+	if len(got) != 3 || !strings.HasPrefix(got[0], "xxx") {
+		t.Fatalf("read = %q, want 3 lines of x", got)
+	}
+	execErr(t, srv, "agent read nobody", "nobody")
+	execErr(t, srv, "agent read claude --lines -4", "--lines")
+}
+
+// The agent is part of its pane: moving the pane changes where it is listed
+// and nothing else, and closing it removes the agent.
+func TestAgentFollowsItsPane(t *testing.T) {
+	srv, ff, sess := setupSession(t)
+	exec(t, srv, "split-window")
+	fp := ff.last()
+	report(t, srv, fp, "--kind claude --state blocked")
+	exec(t, srv, "break-pane")
+	if a := oneAgent(t, srv); a.Window != 1 || a.Index != 0 || a.State != "blocked" {
+		t.Fatalf("after break-pane: %+v", a)
+	}
+	exec(t, srv, "select-window 0")
+	exec(t, srv, "join-pane -s 1 -h")
+	if a := oneAgent(t, srv); a.Window != 0 || a.State != "blocked" {
+		t.Fatalf("after join-pane: %+v", a)
+	}
+	sess.reapOne(fp.p)
+	if n := len(agentsOf(t, srv)); n != 0 {
+		t.Fatalf("agent outlived its pane: %d", n)
+	}
+}
+
+// Reports arrive all the time: they never move the view, and only ask for a
+// frame when what the status bar shows changed.
+func TestAgentReportRepaintsOnlyOnChange(t *testing.T) {
+	srv, ff, sess := setupSession(t)
+	exec(t, srv, "new-window")
+	_, col := attachCollect(t, srv, "0")
+	fp := ff.last()
+	settle(srv)
+	before := len(col.snapshot())
+
+	report(t, srv, fp, "--kind claude --state working")
+	if !dirtyNow(sess) {
+		t.Fatal("a new state did not ask for a repaint")
+	}
+	settle(srv)
+	for _, m := range framesAfter(t, col, before) {
+		if isFullRepaint(m) {
+			t.Fatal("a report caused a full repaint")
+		}
+	}
+	settle(srv)
+	report(t, srv, fp, "--state working")
+	report(t, srv, fp, "--usage 50")
+	exec(t, srv, "agent list")
+	exec(t, srv, "agent read claude")
+	if dirtyNow(sess) {
+		t.Fatal("commands that change nothing visible asked for a repaint")
+	}
+	if got := currentIdx(sess); got != 1 {
+		t.Fatalf("window %d is shown, want 1", got)
+	}
+}
+
+func TestAgentFocus(t *testing.T) {
+	srv, ff, sess := setupSession(t)
+	first := ff.last()
+	report(t, srv, first, "--kind claude --state idle")
+	exec(t, srv, "split-window")
+	exec(t, srv, "resize-pane -Z")
+	exec(t, srv, "new-window")
+	execErr(t, srv, "agent focus claude", "attached client")
+
+	other, err := srv.getOrCreateSession("other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl := testClient(other.name)
+	srv.addClient(cl)
+	if _, err := srv.execCommand(cl, "agent focus claude"); err != nil {
+		t.Fatal(err)
+	}
+	if cl.session() != "0" || currentIdx(sess) != 0 || activePane(sess) != first.id || isZoomed(sess) {
+		t.Fatalf("focus landed on session %q window %d pane %d zoomed %v",
+			cl.session(), currentIdx(sess), activePane(sess), isZoomed(sess))
+	}
+	if _, err := srv.execCommand(cl, "agent focus nobody"); err == nil {
+		t.Fatal("focusing an unknown agent did not fail")
+	}
+}
+
+// Answering a permission prompt gives no event until the tool ends, which can
+// take minutes. The key that answers it is the best signal there is.
+func TestAgentAnswerUnblocks(t *testing.T) {
+	srv, ff, sess := setupSession(t)
+	fp := ff.last()
+	report(t, srv, fp, "--kind claude --state blocked")
+	for _, key := range []string{"\x1b[B", "\x1b", "k"} {
+		sess.input([]byte(key))
+		if a := oneAgent(t, srv); a.State != "blocked" {
+			t.Fatalf("key %q changed the state to %s", key, a.State)
+		}
+	}
+	sess.input([]byte("\r"))
+	if a := oneAgent(t, srv); a.State != "working" {
+		t.Fatalf("after Enter: %s, want working", a.State)
+	}
+	report(t, srv, fp, "--state idle")
+	sess.input([]byte("\r"))
+	if a := oneAgent(t, srv); a.State != "idle" {
+		t.Fatalf("Enter changed an idle agent to %s", a.State)
+	}
+}
+
+func TestStatusShowsMostUrgentAgent(t *testing.T) {
+	srv, ff, sess := setupSession(t)
+	fp := ff.last()
+	tab := func() string {
+		sess.mu.Lock()
+		defer sess.mu.Unlock()
+		return statusText(sess.buildStatus(80))
+	}
+	if got := tab(); !strings.HasPrefix(got, " 0   0 fakesh  + ") {
+		t.Fatalf("a window without agents changed: %q", got)
+	}
+	exec(t, srv, "split-window")
+	second := ff.last()
+	for _, tc := range []struct{ a, b, mark string }{
+		{"idle", "idle", "-"},
+		{"idle", "working", "*"},
+		{"limited", "working", "%"},
+		{"working", "blocked", "!"},
+		{"unknown", "unknown", "?"},
+	} {
+		report(t, srv, fp, "--kind claude --state "+tc.a)
+		report(t, srv, second, "--kind codex --state "+tc.b)
+		if got, want := tab(), " 0 fakesh "+tc.mark+" "; !strings.Contains(got, want) {
+			t.Errorf("%s+%s: bar %q lacks %q", tc.a, tc.b, got, want)
+		}
+	}
+}
+
+func TestStatusAlertsOnHiddenBlockedAgent(t *testing.T) {
+	srv, ff, sess := setupSession(t)
+	report(t, srv, ff.last(), "--kind claude --state blocked")
+	exec(t, srv, "new-window")
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	seg, ok := tabSegment(sess.buildStatus(80), "0 fakesh !")
+	if !ok || seg.BG != sess.opts.palette.Alert.BG || seg.FG != sess.opts.palette.Alert.FG {
+		t.Fatalf("hidden window with a blocked agent is not in the alert colour: %+v (found %v)", seg, ok)
+	}
+}

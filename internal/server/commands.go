@@ -19,7 +19,10 @@ type command struct {
 	// needsClient marks commands that act on the issuing client (detach,
 	// session switching); they are rejected on a non-attached CLI connection.
 	needsClient bool
-	run         func(*cmdCtx) (string, error)
+	// quiet marks commands that take no -t target and repaint for themselves,
+	// so running one often costs the attached clients nothing.
+	quiet bool
+	run   func(*cmdCtx) (string, error)
 }
 
 // cmdCtx is everything a handler needs: the server, the issuing client (nil for
@@ -85,6 +88,7 @@ func commandList() []command {
 		{name: "list-sessions", aliases: []string{"ls"}, run: cmdListSessions},
 		{name: "list-windows", aliases: []string{"lsw"}, run: cmdListWindows},
 		{name: "display-message", aliases: []string{"display"}, run: cmdDisplayMessage},
+		{name: "agent", quiet: true, run: cmdAgent},
 	}
 }
 
