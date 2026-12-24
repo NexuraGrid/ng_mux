@@ -19,10 +19,10 @@ Branch: `feat/agent-talk`, from main `f2488c7`. Delivery: ask-on-risk. Tests: `g
 | ID | Specs | Route | Status |
 |----|-------|-------|--------|
 | T1 Check delivery with real agents | S5 | inline | done, L2-L5 |
-| T2 Tasks in the daemon | S1-S7 | inline | |
-| T3 Hooks that deliver | S5, S6 | inline | |
-| T4 CLI, panel, config, README | S3, S4 | inline | |
-| T5 Live check with Claude Code and Codex, independent verifier | S2 | inline + verifier | |
+| T2 Tasks in the daemon | S1-S7 | inline | done, commit 1 |
+| T3 Hooks that deliver | S5, S6 | inline | done, commit 1 |
+| T4 CLI, panel, config, README | S3, S4 | inline | done, commit 1 |
+| T5 Live check with Claude Code and Codex, independent verifier | S2 | inline + verifier | live check done (L6), verifier running |
 
 ## Log
 
@@ -31,3 +31,5 @@ Branch: `feat/agent-talk`, from main `f2488c7`. Delivery: ask-on-risk. Tests: `g
 - L3 Both agents refused, or only repeated, text that came from "another agent" with nothing else said. They did the work once the text said that the user set the agent to accept tasks. So the permission must be real and given by the user (S4), and the text must say it.
 - L4 Codex's sandbox refuses connecting to the socket (`Operation not permitted`), so a Codex that sends must run `ngmux agent ask` outside the sandbox, which asks the user. Receiving and answering use hooks, which run outside it.
 - L5 Decision: no `asyncRewake` waiter. The typed line works in both agents and needs no process per session.
+- L6 Live, both agents in one server and different windows, allowed with `t` in the panel: Claude Code gave Codex a task while it was busy, Codex got it at the end of its turn, answered, and idle Claude was woken with the answer; then the same from Codex to Claude, after the user approved Codex's command. Tests written together with the code, not before it.
+- L7 Risk: item 4 (concurrency: timers and hooks from several processes) and item 2 (the permission to take work). Independent verifier.
