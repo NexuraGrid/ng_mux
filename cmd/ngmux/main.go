@@ -107,6 +107,7 @@ func usage(w io.Writer) {
 agents (Claude Code, Codex) running in panes:
   ngmux agent install KIND   add ngmux's hooks to claude or codex, so their
                              state shows here (agent uninstall KIND undoes it)
+  ngmux agent new            start an agent here (easier: Ctrl-b a, then n)
   ngmux agent list           list agents with state and quota used
   ngmux agent help           every agent command
   Ctrl-b a                   list them while attached and jump to one

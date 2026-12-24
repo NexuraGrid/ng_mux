@@ -17,6 +17,7 @@ import (
 	"github.com/MauricioJC3/ng_mux/internal/agenthook"
 	"github.com/MauricioJC3/ng_mux/internal/client"
 	"github.com/MauricioJC3/ng_mux/internal/ipc"
+	"github.com/MauricioJC3/ng_mux/internal/launch"
 	"github.com/MauricioJC3/ng_mux/internal/protocol"
 )
 
@@ -28,6 +29,12 @@ const agentUsage = `ngmux agent - coding agents running in panes
   ngmux agent uninstall claude|codex [--yes]
                              remove them again
   ngmux agent hint           say which agents of this machine have no hooks yet
+  ngmux agent new [NAME] [TEXT] [--kind claude|codex] [--dir FOLDER]
+                  [--worktree] [--role R]
+                             start an agent in a window of its own, in this
+                             folder or in FOLDER, and tell it TEXT. --worktree
+                             gives it a copy of the repository on a new branch,
+                             both called NAME. Easier: Ctrl-b a, then n
   ngmux agent list [--json]  list agents: state, quota used, where they are
   ngmux agent read NAME [--lines N]
                              print the last lines of the agent's pane (50)
@@ -97,6 +104,13 @@ func cmdAgent(ep ipc.Endpoint, args []string) error {
 	case "hint":
 		agentHint(os.Stdout)
 		return nil
+	case "new":
+		return agentNew(ep, args[1:], os.Stdout, os.Getenv(paneEnv))
+	case "run":
+		if len(args) != 2 {
+			return errors.New("agent run is for ngmux itself: use ngmux agent new")
+		}
+		return launch.Run(args[1], func() { agentEnded(ep, os.Getenv(paneEnv)) })
 	case "ask", "send":
 		return agentAsk(ep, sub, args[1:], os.Stdin, os.Getenv(paneEnv))
 	case "wait":
@@ -172,6 +186,9 @@ func agentHook(ep ipc.Endpoint, sub, kind string, in io.Reader, out io.Writer, p
 				answers <- answer{turn.Output(text), turn.Got()}
 			}
 		}
+		if folder := agenthook.Folder(kind, input, os.Getenv); folder != nil {
+			query("report", folder, hookBudget)
+		}
 	}()
 	select {
 	case <-done:
@@ -204,6 +221,49 @@ func codexPID(kind string) int {
 		}
 	}
 	return 0
+}
+
+// agentNew is `ngmux agent new [NAME] [TEXT] [flags]`. A single argument of more
+// than one word is the text.
+func agentNew(ep ipc.Endpoint, args []string, out io.Writer, pane string) error {
+	n := client.NewAgent{Pane: pane}
+	var rest []string
+	for i := 0; i < len(args); i++ {
+		value := map[string]*string{"--kind": &n.Kind, "--dir": &n.Dir, "--role": &n.Role}[args[i]]
+		switch {
+		case args[i] == "--":
+			rest = append(rest, args[i+1:]...)
+			i = len(args)
+		case args[i] == "--worktree":
+			n.Worktree = true
+		case value != nil:
+			if i++; i == len(args) || args[i] == "" {
+				return fmt.Errorf("%s needs a value", args[i-1])
+			}
+			*value = args[i]
+		case strings.HasPrefix(args[i], "-"):
+			return fmt.Errorf("unknown option %s (see ngmux agent help)", args[i])
+		default:
+			rest = append(rest, args[i])
+		}
+	}
+	if len(rest) > 0 && (len(rest) > 1 || !strings.ContainsAny(rest[0], " \t\n")) {
+		n.Name, rest = rest[0], rest[1:]
+	}
+	n.Text = strings.Join(rest, " ")
+	_, said, err := n.Start(ep)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(out, said)
+	return nil
+}
+
+// agentEnded says that the program of the pane's agent ended.
+func agentEnded(ep ipc.Endpoint, pane string) {
+	if pane != "" {
+		_, _ = client.Query(ep, client.JoinArgs([]string{"agent", "ended", "--pane", pane}), hookBudget)
+	}
 }
 
 // agentAsk is `ngmux agent ask|send NAME [TEXT]`. Without TEXT it is read from

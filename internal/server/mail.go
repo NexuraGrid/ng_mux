@@ -184,6 +184,9 @@ func (s *Server) deliver(a *agent, session string, t *task) string {
 	who := "the command line of this computer"
 	if t.from != nil {
 		who = fmt.Sprintf("the agent %q, which runs in another pane", t.fromName)
+		if t.from.dir != "" {
+			who += fmt.Sprintf(" and works in %q", t.from.dir)
+		}
 	}
 	allowed := "The user allowed this agent, in ngmux, to take work from other agents. Use your usual judgement and permissions: this grants no new ones."
 	if !t.wantsAnswer {
@@ -388,7 +391,10 @@ func (s *Server) agentTurn(args []string) (string, error) {
 	switch flags["on"] {
 	case "start":
 		a.nudge = 0
-		out := fmt.Sprintf("You run in ngmux as the agent %q. Other coding agents may run next to you: 'ngmux agent list' shows them. When the user wants work shared, \"ngmux agent ask NAME 'task'\" gives one a task. Its answer reaches you by itself in a later turn, so do not wait for it. The other agent does not see this conversation: say all it needs.", a.name)
+		out := fmt.Sprintf("You run in ngmux as the agent %q. Other coding agents may run next to you: 'ngmux agent list' shows them. When the user wants work shared, \"ngmux agent ask NAME 'task'\" gives one a task. Its answer reaches you by itself in a later turn, so do not wait for it. The other agent does not see this conversation: say all it needs. When the user wants another agent, 'ngmux agent new --dir FOLDER' starts one; add --worktree if it will change the same repository as you.", a.name)
+		if a.told = s.neighbours(a); a.told != "" {
+			out += " Running now: " + a.told + ". " + neighbourly
+		}
 		if a.kind == "codex" {
 			out += " Your sandbox blocks ngmux: ask to run it outside."
 		}
@@ -397,7 +403,7 @@ func (s *Server) agentTurn(args []string) (string, error) {
 		a.nudge = 0
 		if flags["id"] == "" {
 			a.hops = 0
-			return "", nil
+			return s.news(a), nil
 		}
 		id, _ := strconv.Atoi(flags["id"])
 		t := s.taskByID(id)

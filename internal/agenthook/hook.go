@@ -31,6 +31,7 @@ type event struct {
 	Transcript  string `json:"transcript_path"`
 	Prompt      string `json:"prompt"`
 	StopActive  bool   `json:"stop_hook_active"`
+	Cwd         string `json:"cwd"`
 }
 
 // Report turns the input of a hook into the arguments of `ngmux agent report`.
@@ -100,6 +101,18 @@ func Report(kind string, input []byte, getenv func(string) string) []string {
 		return nil
 	}
 	return args
+}
+
+// Folder is the arguments of the `ngmux agent report` that says where the agent
+// works, nil if this hook does not tell. It goes apart from Report's: a daemon
+// from before it refuses all of a report that has it.
+func Folder(kind string, input []byte, getenv func(string) string) []string {
+	var ev event
+	if json.Unmarshal(input, &ev) != nil || ev.Subagent != "" || ev.Session == "" || ev.Cwd == "" ||
+		ev.Name != "SessionStart" && ev.Name != "UserPromptSubmit" || identity(kind, ev, getenv) == nil {
+		return nil
+	}
+	return []string{"--session", ev.Session, "--dir", ev.Cwd}
 }
 
 // identity is the arguments that say which agent speaks, nil if it is one that

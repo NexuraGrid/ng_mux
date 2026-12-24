@@ -59,7 +59,7 @@ var builtinWhichKey = []whichKeySection{
 		{"$", "rename session"},
 		{"( / )", "previous / next session"},
 		{"m", "session help"},
-		{"a", "agents (state, jump)"},
+		{"a", "agents (state, jump, new)"},
 		{"d", "detach (keeps running)"},
 	}},
 	{"Copy & paste", []whichKeyRow{

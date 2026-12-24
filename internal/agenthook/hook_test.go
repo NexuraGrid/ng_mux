@@ -154,3 +154,28 @@ func TestTurnOutput(t *testing.T) {
 		t.Errorf("prompt: %s", got)
 	}
 }
+
+func TestFolder(t *testing.T) {
+	none := func(string) string { return "" }
+	in := `{"hook_event_name":"SessionStart","session_id":"s","cwd":"/src/api"}`
+	if got := strings.Join(Folder(Claude, []byte(in), none), " "); got != "--session s --dir /src/api" {
+		t.Errorf("Folder = %q", got)
+	}
+	// An older daemon refuses a report with a folder, so the others lack it.
+	if got := strings.Join(Report(Claude, []byte(in), none), " "); strings.Contains(got, "--dir") {
+		t.Errorf("Report = %q", got)
+	}
+	for _, in := range []string{
+		`{"hook_event_name":"Stop","session_id":"s","cwd":"/x"}`,
+		`{"hook_event_name":"SessionStart","session_id":"s"}`,
+		`{"hook_event_name":"SessionStart","session_id":"s","agent_id":"sub","cwd":"/x"}`,
+		`junk`,
+	} {
+		if got := Folder(Claude, []byte(in), none); got != nil {
+			t.Errorf("Folder(%s) = %q", in, got)
+		}
+	}
+	if got := Folder(Codex, []byte(in), func(k string) string { return map[string]string{"CLAUDECODE": "1"}[k] }); got != nil {
+		t.Errorf("one started by another agent: %q", got)
+	}
+}

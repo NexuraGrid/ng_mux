@@ -296,7 +296,7 @@ func attach(ep ipc.Endpoint, session string, in, out *os.File) (reason string, e
 	defer ir.close()
 	inputErr := make(chan error, 1)
 	pal := cfg.Palette()
-	go func() { inputErr <- forwardInput(ir, w, out, pc, km, &pal, escapeDelay, &overlay, listAgents(ep)) }()
+	go func() { inputErr <- forwardInput(ir, w, out, pc, km, &pal, escapeDelay, &overlay, daemonAt(ep)) }()
 
 	// Main goroutine: server -> stdout, until Bye or disconnect.
 	clip := newClipSink()
@@ -443,7 +443,7 @@ func firstLine(s string) string {
 // multiplexer running inside a pane (nested tmux or ngmux) gets its own prefix.
 // Only F12 is still intercepted, to turn it back off. The server is told about
 // each change so it can show the mode in this client's status bar.
-func forwardInput(br *inReader, out *lockedWriter, term *os.File, pc *protocol.Conn, km keymap, pal *theme.Palette, escapeDelay time.Duration, overlay *atomic.Bool, agents agentLister) error {
+func forwardInput(br *inReader, out *lockedWriter, term *os.File, pc *protocol.Conn, km keymap, pal *theme.Palette, escapeDelay time.Duration, overlay *atomic.Bool, agents agentDaemon) error {
 	prefix := km.prefix
 	pass := false
 	togglePass := func() error {
