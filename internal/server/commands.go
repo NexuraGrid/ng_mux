@@ -277,6 +277,9 @@ func cmdSendKeys(c *cmdCtx) (string, error) {
 		if c.pane >= 0 && c.pane < len(ids) {
 			target = w.panes[ids[c.pane]]
 		}
+		if target != nil && target.agent != nil {
+			target.agent.typed(data)
+		}
 		return nil
 	})
 	// Write outside the session lock: a child that is not reading its stdin
@@ -311,6 +314,9 @@ func cmdPasteBuffer(c *cmdCtx) (string, error) {
 	buf := c.sess.pasteBuf
 	if w := c.sess.current(); w != nil && buf != "" {
 		target = w.panes[w.active]
+		if target != nil && target.agent != nil {
+			target.agent.typed([]byte(buf))
+		}
 	}
 	c.sess.mu.Unlock()
 	// Write outside the session lock, like send-keys: a large paste into a

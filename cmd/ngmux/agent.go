@@ -2,18 +2,22 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/MauricioJC3/ng_mux/internal/agenthook"
 	"github.com/MauricioJC3/ng_mux/internal/client"
 	"github.com/MauricioJC3/ng_mux/internal/ipc"
+	"github.com/MauricioJC3/ng_mux/internal/protocol"
 )
 
 const agentUsage = `ngmux agent - coding agents running in panes
@@ -35,6 +39,21 @@ const agentUsage = `ngmux agent - coding agents running in panes
                              tell ngmux what the agent of this pane is doing:
                              working, blocked, idle, limited or exited
 
+  ngmux agent ask NAME [TEXT]
+                             give that agent a task; its answer comes back to
+                             the agent that asked. Without TEXT, read it from
+                             the standard input
+  ngmux agent send NAME [TEXT]
+                             the same, but no answer comes back
+  ngmux agent tasks [--json] list tasks and messages
+  ngmux agent task ID        print one, with its answer
+  ngmux agent wait ID [--timeout 10m]
+                             wait for its answer and print it
+  ngmux agent cancel ID      give up on it
+
+An agent takes work from others only once you allow it: t in the Ctrl-b a panel,
+or 'set agent-tasks on' in the config file.
+
 Window tabs show the most urgent state of their agents: ! blocked, % out of
 quota, * working, - idle, ? unknown. Ctrl-b a lists all of them.
 `
@@ -45,6 +64,10 @@ const paneEnv = "NGMUX_PANE"
 // hookBudget bounds what a hook spends talking to the daemon. Codex gives some
 // hooks one second, and an agent must never wait for a stuck ngmux.
 const hookBudget = 700 * time.Millisecond
+
+// gotBudget is what a hook spends besides, once it gave something to the agent,
+// on saying so.
+const gotBudget = 250 * time.Millisecond
 
 // maxHookInput bounds what is read of a hook's input, which can hold a whole
 // file an agent is writing.
@@ -63,14 +86,18 @@ func cmdAgent(ep ipc.Endpoint, args []string) error {
 		return nil
 	case "hook", "statusline":
 		// Run by the agents, which take output or a failure as an answer: say
-		// nothing, whatever happens.
+		// only what the daemon has for them, whatever happens.
 		if len(args) == 2 {
-			agentHook(ep, sub, args[1], os.Stdin, os.Getenv(paneEnv))
+			agentHook(ep, sub, args[1], os.Stdin, os.Stdout, os.Getenv(paneEnv))
 		}
 		return nil
 	case "install", "uninstall":
 		return agentInstall(sub, args[1:], os.Stdin, os.Stdout)
-	case "register", "report":
+	case "ask", "send":
+		return agentAsk(ep, sub, args[1:], os.Stdin, os.Getenv(paneEnv))
+	case "wait":
+		return agentWait(ep, args[1:], os.Stdout)
+	case "register", "report", "cancel":
 		args = withPane(args, os.Getenv(paneEnv))
 	}
 	return client.Exec(ep, client.JoinArgs(append([]string{"agent"}, args...)))
@@ -84,12 +111,25 @@ func withPane(args []string, pane string) []string {
 	return append(args[:len(args):len(args)], "--pane", pane)
 }
 
-// agentHook passes on to the daemon what a hook of an agent says. Outside an
-// ngmux pane there is nobody to tell.
-func agentHook(ep ipc.Endpoint, sub, kind string, in io.Reader, pane string) {
+// agentHook passes on to the daemon what a hook of an agent says, and to the
+// agent, on out, what the daemon has for it. Outside an ngmux pane there is
+// nobody to tell.
+func agentHook(ep ipc.Endpoint, sub, kind string, in io.Reader, out io.Writer, pane string) {
 	if pane == "" {
 		return
 	}
+	query := func(cmd string, args []string, limit time.Duration) string {
+		reply, err := client.Query(ep, client.JoinArgs(append([]string{"agent", cmd, "--pane", pane}, args...)), limit)
+		if err != nil {
+			return "" // also an older server, which knows no turns
+		}
+		return reply
+	}
+	type answer struct {
+		output []byte
+		got    []string // tells the daemon that the agent has it
+	}
+	answers := make(chan answer, 1)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -97,20 +137,120 @@ func agentHook(ep ipc.Endpoint, sub, kind string, in io.Reader, pane string) {
 		if err != nil {
 			return
 		}
-		var report []string
 		if sub == "statusline" {
-			report = agenthook.Statusline(input)
-		} else {
-			report = agenthook.Report(kind, input, os.Getenv)
+			if report := agenthook.Statusline(input); report != nil {
+				query("report", report, hookBudget)
+			}
+			return
+		}
+		report := agenthook.Report(kind, input, os.Getenv)
+		if pid := codexPID(kind); pid > 0 && report != nil {
+			report = append(report, "--pid", strconv.Itoa(pid))
+		}
+		turn := agenthook.ReadTurn(kind, input, os.Getenv)
+		if turn != nil && turn.Ends {
+			i := slices.Index(report, "--state")
+			if i >= 0 && report[i+1] == "limited" {
+				turn.Fail(agenthook.NoQuota)
+			}
+			if text := query("turn", turn.Args, hookBudget); text != "" {
+				answers <- answer{turn.Output(text), turn.Got()}
+				if i >= 0 {
+					report = slices.Delete(report, i, i+2) // it goes on working
+				}
+			}
 		}
 		if report != nil {
-			args := append([]string{"agent", "report", "--pane", pane}, report...)
-			_, _ = client.Query(ep, client.JoinArgs(args), hookBudget)
+			query("report", report, hookBudget)
+		}
+		if turn != nil && !turn.Ends {
+			if text := query("turn", turn.Args, hookBudget); text != "" {
+				answers <- answer{turn.Output(text), turn.Got()}
+			}
 		}
 	}()
 	select {
 	case <-done:
 	case <-time.After(hookBudget):
+	}
+	select {
+	case a := <-answers:
+		if _, err := out.Write(a.output); err == nil {
+			query("turn", a.got, gotBudget)
+		}
+	default:
+	}
+}
+
+// codexPID is the process of the Codex that runs this hook, 0 if not found.
+// Unlike Claude Code it does not tell, and without it nobody notices when it is
+// killed.
+func codexPID(kind string) int {
+	if kind != agenthook.Codex {
+		return 0
+	}
+	pid := os.Getppid()
+	for range 4 { // a shell or two may stand between
+		name, parent := processInfo(pid)
+		if strings.HasPrefix(name, "codex") {
+			return pid
+		}
+		if pid = parent; pid <= 1 {
+			break
+		}
+	}
+	return 0
+}
+
+// agentAsk is `ngmux agent ask|send NAME [TEXT]`. Without TEXT it is read from
+// in.
+func agentAsk(ep ipc.Endpoint, sub string, args []string, in io.Reader, pane string) error {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return fmt.Errorf("usage: ngmux agent %s NAME [TEXT]; without TEXT it is read from the standard input", sub)
+	}
+	text := strings.Join(args[1:], " ")
+	if text == "" || text == "-" {
+		b, err := io.ReadAll(io.LimitReader(in, 1<<20))
+		if err != nil {
+			return err
+		}
+		text = string(b)
+	}
+	return client.Exec(ep, client.JoinArgs(withPane([]string{"agent", sub, args[0], "--text", text}, pane)))
+}
+
+// agentWait is `ngmux agent wait ID [--timeout D]`: it prints the answer once
+// there is one.
+func agentWait(ep ipc.Endpoint, args []string, out io.Writer) error {
+	var limit time.Duration
+	if len(args) == 3 && args[1] == "--timeout" {
+		var err error
+		if limit, err = time.ParseDuration(args[2]); err != nil || limit <= 0 {
+			return fmt.Errorf("bad --timeout %q: want for example 90s or 10m", args[2])
+		}
+	} else if len(args) != 1 {
+		return errors.New("usage: ngmux agent wait ID [--timeout 10m]")
+	}
+	for start := time.Now(); ; time.Sleep(300 * time.Millisecond) {
+		reply, err := client.Query(ep, client.JoinArgs([]string{"agent", "task", args[0], "--json"}), 0)
+		if err != nil {
+			return err
+		}
+		var t protocol.TaskInfo
+		if err := json.Unmarshal([]byte(reply), &t); err != nil {
+			return err
+		}
+		switch {
+		case t.State == "done":
+			if t.Answer != "" {
+				fmt.Fprintln(out, t.Answer)
+			}
+			return nil
+		case t.Over:
+			return fmt.Errorf("task #%d has no answer: %s", t.ID, t.Answer)
+		case limit > 0 && time.Since(start) >= limit:
+			return fmt.Errorf("task #%d is still %s", t.ID, t.State)
+		}
 	}
 }
 

@@ -254,6 +254,7 @@ func TestPrintable(t *testing.T) {
 		"a\tb\nñ 日本 ✓":                   "a\tb\nñ 日本 ✓",
 		"\x1b]52;c;cHduZWQ=\x07x\x1b[2J": "]52;c;cHduZWQ=x[2J",
 		"a\r\nb\x7f\u009b1m":             "a\nb1m",
+		"a\u202eb":                       "ab",
 		"\x9b1m":                         "\uFFFD1m",
 	} {
 		if got := printable(in); got != want {

@@ -76,6 +76,11 @@ type agent struct {
 	resetsAt int64
 
 	lastMessage string // the agent's answer at the end of its last turn
+
+	// draft is whether the input box may hold something the user typed.
+	draft bool
+
+	mail
 }
 
 func (a *agent) setState(st agentState) {
@@ -128,8 +133,19 @@ func (p *pane) agentExited() {
 	p.agent.session, p.agent.pid = "", 0
 }
 
+// agentSweep is how often the broadcaster looks for agents that ended without a
+// word.
+const agentSweep = 5 * time.Second
+
+func (s *Server) sweepAgents() {
+	s.agentMu.Lock()
+	defer s.agentMu.Unlock()
+	s.lastSweep = time.Now()
+	s.dropDeadAgents()
+}
+
 // dropDeadAgents notes the end of agents that could not report it: killed, or
-// closed while they were starting.
+// closed while they were starting. Caller holds agentMu.
 func (s *Server) dropDeadAgents() {
 	s.eachPane(func(sess *session, _, _ int, p *pane) bool {
 		if p.agent != nil && p.agent.pid != 0 && !p.agent.alive() {
@@ -138,6 +154,7 @@ func (s *Server) dropDeadAgents() {
 		}
 		return true
 	})
+	s.pumpMail()
 }
 
 // agentMark is the mark of the window's most urgent agent, "" with none
@@ -284,7 +301,7 @@ func checkAgentName(name string) error {
 // other commands these repaint only what they change (see command.quiet).
 func cmdAgent(c *cmdCtx) (string, error) {
 	if len(c.args) == 0 {
-		return "", fmt.Errorf("agent needs a subcommand: list, read, focus, register or report")
+		return "", fmt.Errorf("agent needs a subcommand: list, read, focus, register, report, ask, send, tasks, task, wait or cancel")
 	}
 	args := c.args[1:]
 	switch c.args[0] {
@@ -298,6 +315,16 @@ func cmdAgent(c *cmdCtx) (string, error) {
 		return c.srv.agentRead(args)
 	case "focus":
 		return "", c.srv.agentFocus(c.cl, args)
+	case "ask", "send":
+		return c.srv.agentAsk(args, c.args[0] == "ask")
+	case "allow":
+		return "", c.srv.agentAllow(c.cl, args)
+	case "turn":
+		return c.srv.agentTurn(args)
+	case "tasks":
+		return c.srv.agentTasks(args)
+	case "task", "cancel":
+		return c.srv.agentTask(args, c.args[0] == "cancel")
 	}
 	return "", fmt.Errorf("unknown agent subcommand %q", c.args[0])
 }
@@ -367,7 +394,7 @@ func (s *Server) agentRegister(args []string) error {
 	return s.withPane(uid, func(p *pane) error {
 		a := p.agent
 		if a == nil {
-			a = &agent{state: agentUnknown, since: time.Now(), usage: -1}
+			a = &agent{state: agentUnknown, since: time.Now(), usage: -1, mail: mail{accepts: s.opts.agentTasks}}
 			p.agent = a
 		}
 		a.name, a.named = name, true
@@ -434,6 +461,7 @@ func (s *Server) agentReport(args []string) error {
 
 	s.agentMu.Lock()
 	defer s.agentMu.Unlock()
+	defer s.pumpMail()
 	names := s.agentNames()
 	return s.withPane(uid, func(p *pane) error {
 		a := p.agent
@@ -449,11 +477,15 @@ func (s *Server) agentReport(args []string) error {
 			if state == "" || state == agentExited || from != "" {
 				return nil
 			}
-			a = &agent{name: freeAgentName(names, uid, kind), usage: -1}
+			a = &agent{name: freeAgentName(names, uid, kind), usage: -1, mail: mail{accepts: s.opts.agentTasks}}
 			p.agent = a
 		}
 		if other || restarted { // what the previous session left is not of this one
 			a.usage, a.resetsAt, a.lastMessage, a.pid = -1, 0, "", 0
+			a.draft, a.hops, a.nudge = false, 0, 0
+			if kind != "" && kind != a.kind {
+				a.accepts = s.opts.agentTasks // the user allowed another program
+			}
 			if kind != "" && kind != a.kind && !a.named {
 				a.name = freeAgentName(names, uid, kind)
 			}
@@ -493,7 +525,7 @@ func (s *Server) agentReport(args []string) error {
 // it is printed to. An agent's answer can hold anything it read.
 func printable(s string) string {
 	return strings.Map(func(r rune) rune {
-		if r != '\n' && r != '\t' && unicode.IsControl(r) {
+		if r != '\n' && r != '\t' && unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
 			return -1
 		}
 		return r
@@ -501,7 +533,15 @@ func printable(s string) string {
 }
 
 func (s *Server) agentInfos() []protocol.AgentInfo {
+	s.agentMu.Lock()
+	defer s.agentMu.Unlock()
 	s.dropDeadAgents()
+	waiting := make(map[*agent]int)
+	for _, t := range s.tasks {
+		if t.state == taskWaiting {
+			waiting[t.to]++
+		}
+	}
 	infos := []protocol.AgentInfo{}
 	s.eachPane(func(sess *session, win, idx int, p *pane) bool {
 		a := p.agent
@@ -516,6 +556,10 @@ func (s *Server) agentInfos() []protocol.AgentInfo {
 		if a.usage >= 0 {
 			usage := a.usage
 			info.Usage = &usage
+		}
+		info.Accepts, info.Waiting = a.accepts, waiting[a]
+		if cur := a.current(); cur != nil {
+			info.Task = cur.id
 		}
 		infos = append(infos, info)
 		return true
@@ -547,11 +591,11 @@ func (s *Server) agentList(args []string) (string, error) {
 	}
 	var b strings.Builder
 	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tSTATE\tFOR\tUSAGE\tKIND\tACCOUNT\tROLE\tPANE")
+	fmt.Fprintln(tw, "NAME\tSTATE\tFOR\tUSAGE\tKIND\tACCOUNT\tROLE\tPANE\tTASKS")
 	for _, a := range infos {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s:%d.%d\n", a.Name, a.State,
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s:%d.%d\t%s\n", a.Name, a.State,
 			a.Age(time.Now()), a.UsageText(), dash(a.Kind), dash(a.Account), dash(a.Role),
-			a.Session, a.Window, a.Index)
+			a.Session, a.Window, a.Index, dash(a.TasksText()))
 	}
 	tw.Flush()
 	return strings.TrimRight(b.String(), "\n"), nil
