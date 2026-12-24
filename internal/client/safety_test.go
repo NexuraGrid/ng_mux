@@ -50,7 +50,7 @@ func TestPromptRefreshesAfterReleasingTheScreen(t *testing.T) {
 	var overlay atomic.Bool
 	go func() {
 		forwardInput(ir, &lockedWriter{w: io.Discard}, nil, protocol.NewConn(cli),
-			keymap{prefix: DefaultPrefix, confirmKill: true}, nil, time.Millisecond, &overlay)
+			keymap{prefix: DefaultPrefix, confirmKill: true}, nil, time.Millisecond, &overlay, nil)
 		cli.Close()
 	}()
 	msg, err := protocol.NewConn(srv).Read()

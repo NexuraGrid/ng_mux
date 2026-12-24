@@ -1,0 +1,73 @@
+package main
+
+import (
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MauricioJC3/ng_mux/internal/ipc"
+)
+
+func TestWithPane(t *testing.T) {
+	for _, tc := range []struct{ args, pane, want string }{
+		{"report --state idle", "7", "report --state idle --pane 7"},
+		{"report --pane 3", "7", "report --pane 3"},
+		{"report --state idle", "", "report --state idle"},
+	} {
+		if got := strings.Join(withPane(strings.Fields(tc.args), tc.pane), " "); got != tc.want {
+			t.Errorf("withPane(%q, %q) = %q, want %q", tc.args, tc.pane, got, tc.want)
+		}
+	}
+}
+
+// An agent waits for its hooks: one that gets no input, or finds no daemon,
+// must still end on time.
+func TestAgentHookNeverHangs(t *testing.T) {
+	r, w := io.Pipe()
+	defer w.Close()
+	start := time.Now()
+	agentHook(ipc.Endpoint{Name: "no-such-server"}, "hook", "codex", r, "1")
+	agentHook(ipc.Endpoint{Name: "no-such-server"}, "hook", "codex",
+		strings.NewReader(`{"hook_event_name":"Interrupt"}`), "1")
+	if d := time.Since(start); d > hookBudget+500*time.Millisecond {
+		t.Fatalf("took %v", d)
+	}
+}
+
+func TestAgentInstallAsksFirst(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	path := filepath.Join(dir, "settings.json")
+	var out strings.Builder
+
+	for _, answer := range []string{"", "n\n"} {
+		if err := agentInstall("install", []string{"claude"}, strings.NewReader(answer), &out); err == nil {
+			t.Errorf("answer %q: no error", answer)
+		}
+		if _, err := os.Stat(path); err == nil {
+			t.Fatalf("answer %q: the file was written", answer)
+		}
+	}
+	if !strings.Contains(out.String(), path) || !strings.Contains(out.String(), "PermissionRequest") {
+		t.Errorf("the change was not shown: %s", out.String())
+	}
+	if err := agentInstall("install", []string{"claude"}, strings.NewReader("y\n"), &out); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(b), "agent hook claude") {
+		t.Fatalf("hooks not installed (%v): %s", err, b)
+	}
+	if err := agentInstall("uninstall", []string{"claude", "--yes"}, strings.NewReader(""), &out); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); strings.Contains(string(b), "ngmux") {
+		t.Fatalf("uninstall left hooks: %s", b)
+	}
+	if err := agentInstall("install", nil, strings.NewReader(""), &out); err == nil {
+		t.Error("no error without an agent")
+	}
+}

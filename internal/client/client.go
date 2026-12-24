@@ -102,6 +102,19 @@ func (ir *inReader) ReadByte() (byte, error) {
 // recent byte is kept; the input loop never needs more than one.
 func (ir *inReader) pushBack(b byte) { ir.back = int(b) }
 
+// ended reports whether no more input will ever come: a ReadByteTimeout that
+// returned nothing did not just run out of time.
+func (ir *inReader) ended() bool {
+	select {
+	case <-ir.stop:
+		return true
+	default:
+	}
+	ir.mu.Lock()
+	defer ir.mu.Unlock()
+	return ir.err != nil
+}
+
 // Buffered reports how many bytes can be read without blocking.
 func (ir *inReader) Buffered() int {
 	n := len(ir.ch)
@@ -283,7 +296,7 @@ func attach(ep ipc.Endpoint, session string, in, out *os.File) (reason string, e
 	defer ir.close()
 	inputErr := make(chan error, 1)
 	pal := cfg.Palette()
-	go func() { inputErr <- forwardInput(ir, w, out, pc, km, &pal, escapeDelay, &overlay) }()
+	go func() { inputErr <- forwardInput(ir, w, out, pc, km, &pal, escapeDelay, &overlay, listAgents(ep)) }()
 
 	// Main goroutine: server -> stdout, until Bye or disconnect.
 	clip := newClipSink()
@@ -333,30 +346,39 @@ func quoteArg(a string) string {
 // Exec sends a one-shot command line to the daemon and prints its reply. It
 // does not attach. Used by the `ngmux <command>` CLI form.
 func Exec(ep ipc.Endpoint, line string) error {
+	out, err := Query(ep, line, 0)
+	if err == nil && out != "" {
+		_, _ = io.WriteString(os.Stdout, out+"\n")
+	}
+	return err
+}
+
+// Query sends a one-shot command line to the daemon and returns its reply. Once
+// connected it waits at most timeout for it, or as long as it takes if 0.
+func Query(ep ipc.Endpoint, line string, timeout time.Duration) (string, error) {
 	conn, err := ipc.Dial(ep)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer conn.Close()
+	if timeout > 0 {
+		_ = conn.SetDeadline(time.Now().Add(timeout))
+	}
 	pc := protocol.NewConn(conn)
 	if err := pc.Write(protocol.Message{Type: protocol.TypeExec, Name: line}); err != nil {
-		return err
+		return "", err
 	}
 	reply, err := pc.Read()
 	if err != nil {
-		return err
+		return "", err
 	}
 	switch reply.Type {
 	case protocol.TypeExecReply:
-		if reply.Name != "" {
-			io.WriteString(os.Stdout, reply.Name+"\n")
-		}
-		return nil
+		return reply.Name, nil
 	case protocol.TypeError:
-		return errors.New(reply.Name)
-	default:
-		return nil
+		return "", errors.New(reply.Name)
 	}
+	return "", nil
 }
 
 // readFrames pumps server messages to the terminal until the session ends.
@@ -421,7 +443,7 @@ func firstLine(s string) string {
 // multiplexer running inside a pane (nested tmux or ngmux) gets its own prefix.
 // Only F12 is still intercepted, to turn it back off. The server is told about
 // each change so it can show the mode in this client's status bar.
-func forwardInput(br *inReader, out *lockedWriter, term *os.File, pc *protocol.Conn, km keymap, pal *theme.Palette, escapeDelay time.Duration, overlay *atomic.Bool) error {
+func forwardInput(br *inReader, out *lockedWriter, term *os.File, pc *protocol.Conn, km keymap, pal *theme.Palette, escapeDelay time.Duration, overlay *atomic.Bool, agents agentLister) error {
 	prefix := km.prefix
 	pass := false
 	togglePass := func() error {
@@ -475,11 +497,11 @@ func forwardInput(br *inReader, out *lockedWriter, term *os.File, pc *protocol.C
 				return err
 			}
 			hide()
-			// Repaint over where the panel was. The Ctrl-b m popup owns the
-			// screen itself and refreshes on its own after. A prompt waits for
+			// Repaint over where the panel was. The Ctrl-b m and Ctrl-b a popups
+			// own the screen themselves and refresh on their own after. A prompt waits for
 			// this repaint to land before drawing on the bottom row.
 			settle := time.Duration(0)
-			if shown && cmd != 'm' {
+			if shown && cmd != 'm' && cmd != agentsKey {
 				pc.Write(protocol.Message{Type: protocol.TypeRefresh})
 				settle = promptSettle
 			}
@@ -521,6 +543,17 @@ func forwardInput(br *inReader, out *lockedWriter, term *os.File, pc *protocol.C
 				hideHelp()
 				overlay.Store(false)
 				pc.Write(protocol.Message{Type: protocol.TypeRefresh})
+			case cmd == agentsKey && km.binds[string(rune(agentsKey))] == "":
+				overlay.Store(true)
+				name, err := pickAgent(br, out, term, pal, agents)
+				overlay.Store(false)
+				pc.Write(protocol.Message{Type: protocol.TypeRefresh})
+				if err != nil {
+					return err
+				}
+				if name != "" {
+					pc.Write(protocol.Message{Type: protocol.TypeExec, Name: "agent focus " + name})
+				}
 			default:
 				line, ok := km.resolveKey(cmd)
 				if !ok {

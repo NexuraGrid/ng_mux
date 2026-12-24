@@ -1,8 +1,8 @@
 # agent-see
 
 Phase 1 of `odd/proposals/agent-mode.md`: see which agents run in ngmux, what state each one is in, and jump to them.
-Branch: to be created when work starts. Delivery: ask-on-risk. Runner: `go test -race ./...`.
-State: **planned, not started** (2026-12-24). No code written. The user will say when to start.
+Branch: `feat/agent-see`. Delivery: ask-on-risk. Runner: `go test -race ./...`.
+State: **built** (2026-12-24), not pushed.
 
 ## Specs
 
@@ -28,12 +28,14 @@ Proposals, except where they cite evidence. Evidence is in `odd/tasks/agent-sign
 
 | ID | Specs | Work | Route | Status |
 |----|-------|------|-------|--------|
-| T1 | S1 | `NGMUX_PANE` in the pane environment, on every backend | inline | pending |
-| T2 | S1, S2 | Agent registry and states in the daemon; `register`, `report`, `list`, `read`; the light repaint path | inline | pending |
-| T3 | S1 | State markers in the status bar | inline | pending |
-| T4 | S1 | Agents popup with jump-to-pane | inline | pending |
-| T5 | S2, S3 | Claude Code and Codex adapters and their install command | inline | pending |
-| T6 | S2 | README, help text and an end-to-end check with two agents | inline | pending |
+| T1 | S1 | `NGMUX_PANE` in the pane environment, on every backend | inline | done, commit 1 |
+| T2 | S1, S2 | Agent state in the daemon; `register`, `report`, `list`, `read`, `focus`; the light repaint path | inline | done, commit 1 |
+| T3 | S1 | State markers in the status bar | inline | done, commit 1 |
+| T4 | S1 | Agents popup with jump-to-pane | inline | done, commit 3 |
+| T5 | S2, S3 | Claude Code and Codex adapters and their install command | inline | done, commits 2 and 3 |
+| T6 | S2 | README, help text and an end-to-end check with two agents | inline | done, commit 3 |
+
+Commits: 1 `feat(server): track coding agents per pane`, 2 `feat(agenthook): ...`, 3 `feat: agents panel and ngmux agent command`.
 
 Expected risk: item 2 or 3 for T5 (it edits the user's agent configuration), item 3 for protocol changes between an old daemon and a new client, item 4 for state shared with the broadcaster.
 
@@ -41,3 +43,12 @@ Expected risk: item 2 or 3 for T5 (it edits the user's agent configuration), ite
 
 - L1 User (2026-12-24), verbatim: "Por ahora documenta todo sobre esto que me acabas de decir que no falte es nada es que tengo que hacer algo rapido  y seguimos ahorita  y despues arrancamos"
 - L2 Next step: when the user says to start, create the branch and begin with T1.
+- L3 User (2026-12-24), verbatim: "Hola ahora si comenzemos"
+- L4 State hangs off the pane (`pane.agent`, guarded by the session's lock) instead of a registry: it moves and dies with the pane. Commands use the existing `exec` message, so the protocol did not change; an older server answers "unknown command".
+- L5 Decided: `blocked` ends with `PostToolUse` for the same tool (`--from blocked --for TOOL`), or at once when the user types Enter, `y` or a digit in that pane. The key is a guess, made only while the user is in that pane, because the event comes when the tool ends. It never produces `idle`.
+- L6 From the hook docs: `PostToolUse` can arrive after an interrupt, `SessionStart` also fires on `compact` in the middle of a turn, and a subagent's tools fire the same hooks. A nested agent inherits `NGMUX_PANE`, so reports from another session are ignored while the pane's agent is busy.
+- L7 Codex hooks go in `hooks.json`, so no TOML is edited. An existing Claude status line is left alone (usage unknown) rather than wrapped as the design notes proposed: running the user's command again needs the right shell on Windows, and nobody has asked for it.
+- L8 S2, Claude Code 2.1.358 in an isolated server: idle, working, blocked, working 0.0 s after the answer, idle, interrupt to idle, removed on exit; usage and last answer read.
+- L9 S2, two Codex 0.178.0 sessions at once: the same, with the blocked one moved to another window by `break-pane` and reached with `agent focus`; usage 62 % read at `Stop`.
+- L10 Codex opens its command center beside the prompt and sends typed keys there. While finding that out, stray keys renamed and pinned one test session left by phase 0; no other session changed. Give Codex its prompt as an argument when scripting it.
+- L11 Not checked: `StopFailure` with a real limit, Windows with real agents (it only passes `go vet`), trusting the hooks through `/hooks`.
