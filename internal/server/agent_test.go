@@ -184,8 +184,8 @@ func TestAgentDropsDeadProcess(t *testing.T) {
 
 func TestAgentTakeover(t *testing.T) {
 	for _, tc := range []struct{ name, first, second string }{
-		{"killed in the middle of a turn", fmt.Sprintf("--session a --pid %d --state working", deadPID), "--session b --pid 1"},
-		{"killed while blocked", fmt.Sprintf("--session a --pid %d --state blocked", deadPID), "--session b --pid 1"},
+		{"killed in the middle of a turn", fmt.Sprintf("--session a --pid %d --state working", deadPID), fmt.Sprintf("--session b --pid %d", os.Getpid())},
+		{"killed while blocked", fmt.Sprintf("--session a --pid %d --state blocked", deadPID), fmt.Sprintf("--session b --pid %d", os.Getpid())},
 		{"process unknown", "--session a --state working", "--session b"},
 		{"same process, /clear", fmt.Sprintf("--session a --pid %d --state idle", os.Getpid()), fmt.Sprintf("--session b --pid %d", os.Getpid())},
 	} {
@@ -223,6 +223,45 @@ func TestAgentExit(t *testing.T) {
 	}
 }
 
+// A named agent keeps its last answer after it ends, but the next session in
+// its pane starts clean.
+func TestAgentRestartStartsClean(t *testing.T) {
+	srv, ff, _ := setupSession(t)
+	fp := ff.last()
+	exec(t, srv, fmt.Sprintf("agent register api --pane %d", fp.p.uid))
+	report(t, srv, fp, "--kind claude --session a --state idle --usage 80 --resets-at 1766600000 --message old")
+	report(t, srv, fp, "--session a --state exited")
+	for _, late := range []string{"--usage 90", "--state working --from blocked"} {
+		report(t, srv, fp, "--session a "+late)
+	}
+	if a := oneAgent(t, srv); a.State != "exited" || a.Usage == nil || *a.Usage != 80 {
+		t.Fatalf("a late report changed an agent that ended: %+v", a)
+	}
+	if got := exec(t, srv, "agent read api --last"); got != "old" {
+		t.Fatalf("last message = %q, want it kept", got)
+	}
+	report(t, srv, fp, "--kind codex --session b --state idle")
+	if a := oneAgent(t, srv); a.Name != "api" || a.Kind != "codex" || a.State != "idle" || a.Usage != nil || a.ResetsAt != 0 {
+		t.Fatalf("the new session has data of the previous one: %+v", a)
+	}
+	if got := exec(t, srv, "agent read api --last"); got != "" {
+		t.Fatalf("last message = %q, want none", got)
+	}
+}
+
+func TestPrintable(t *testing.T) {
+	for in, want := range map[string]string{
+		"a\tb\nñ 日本 ✓":                   "a\tb\nñ 日本 ✓",
+		"\x1b]52;c;cHduZWQ=\x07x\x1b[2J": "]52;c;cHduZWQ=x[2J",
+		"a\r\nb\x7f\u009b1m":             "a\nb1m",
+		"\x9b1m":                         "\uFFFD1m",
+	} {
+		if got := printable(in); got != want {
+			t.Errorf("printable(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestAgentUsageAndMessage(t *testing.T) {
 	srv, ff, _ := setupSession(t)
 	fp := ff.last()
@@ -235,6 +274,10 @@ func TestAgentUsageAndMessage(t *testing.T) {
 	}
 	if got := exec(t, srv, "agent read claude --last"); got != "done: \"two\" files\nall green" {
 		t.Fatalf("last message = %q", got)
+	}
+	report(t, srv, fp, "--message 'a\x1b]0;title\x07b'")
+	if got := exec(t, srv, "agent read claude --last"); got != "a]0;titleb" {
+		t.Fatalf("control characters reach the terminal: %q", got)
 	}
 }
 

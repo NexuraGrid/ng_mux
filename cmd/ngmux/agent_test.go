@@ -37,6 +37,26 @@ func TestAgentHookNeverHangs(t *testing.T) {
 	}
 }
 
+func TestAgentInstallNamesTheBackup(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ sub, want string }{
+		{"install", "The file as it was: "},
+		{"uninstall", "without what you changed since: "},
+	} {
+		var out strings.Builder
+		if err := agentInstall(tc.sub, []string{"claude", "--yes"}, strings.NewReader(""), &out); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), tc.want) {
+			t.Errorf("%s: want %q in %s", tc.sub, tc.want, out.String())
+		}
+	}
+}
+
 func TestAgentInstallAsksFirst(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", dir)

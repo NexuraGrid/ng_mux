@@ -47,6 +47,10 @@ func (c *Change) Empty() bool { return bytes.Equal(c.old, c.new) }
 // Backup is where Write keeps the file as it was without ngmux's hooks.
 func (c *Change) Backup() string { return c.Path + ".ngmux-backup" }
 
+// OldBackup reports whether Backup is from an earlier Write, so it lacks what
+// the user changed in the file since.
+func (c *Change) OldBackup() bool { return c.hadOurs }
+
 // Write saves the change, keeping a copy of a file that existed. The file is
 // replaced in one step, so an agent reading it never sees half of it.
 func (c *Change) Write() error {

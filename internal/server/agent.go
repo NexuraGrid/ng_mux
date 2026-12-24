@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"github.com/MauricioJC3/ng_mux/internal/layout"
 	"github.com/MauricioJC3/ng_mux/internal/protocol"
@@ -437,7 +438,8 @@ func (s *Server) agentReport(args []string) error {
 	return s.withPane(uid, func(p *pane) error {
 		a := p.agent
 		other := a != nil && sid != "" && a.session != "" && sid != a.session
-		if other && (state == "" || state == agentExited || from != "") {
+		restarted := a != nil && a.state == agentExited
+		if (other || restarted) && (state == "" || state == agentExited || from != "") {
 			return nil // nothing a new agent starts with
 		}
 		if other && pid != a.pid && a.alive() {
@@ -450,7 +452,7 @@ func (s *Server) agentReport(args []string) error {
 			a = &agent{name: freeAgentName(names, uid, kind), usage: -1}
 			p.agent = a
 		}
-		if other { // a new session took the pane over
+		if other || restarted { // what the previous session left is not of this one
 			a.usage, a.resetsAt, a.lastMessage, a.pid = -1, 0, "", 0
 			if kind != "" && kind != a.kind && !a.named {
 				a.name = freeAgentName(names, uid, kind)
@@ -469,7 +471,7 @@ func (s *Server) agentReport(args []string) error {
 			a.usage, a.resetsAt = usage, resetsAt
 		}
 		if v, ok := flags["message"]; ok {
-			a.lastMessage = v
+			a.lastMessage = printable(v)
 		}
 		if state == "" || from != "" && a.state != from {
 			return nil
@@ -485,6 +487,17 @@ func (s *Server) agentReport(args []string) error {
 		}
 		return nil
 	})
+}
+
+// printable is s without the control characters that would act on the terminal
+// it is printed to. An agent's answer can hold anything it read.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r != '\n' && r != '\t' && unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(s, "\uFFFD"))
 }
 
 func (s *Server) agentInfos() []protocol.AgentInfo {

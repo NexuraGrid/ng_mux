@@ -135,6 +135,9 @@ func agentInstall(sub string, args []string, in io.Reader, out io.Writer) error 
 	if err != nil {
 		return err
 	}
+	if sub == "install" && strings.ContainsAny(strings.Trim(self, `"`), "$`\"\\") {
+		return fmt.Errorf("a shell would not read the path %s as it is: put ngmux in your PATH or move it", self)
+	}
 	prepare := agenthook.Install
 	if sub == "uninstall" {
 		prepare = agenthook.Uninstall
@@ -169,7 +172,11 @@ func agentInstall(sub string, args []string, in io.Reader, out io.Writer) error 
 	}
 	fmt.Fprintln(out, "Done.")
 	if _, err := os.Stat(c.Backup()); err == nil {
-		fmt.Fprintf(out, "The file as it was: %s\n", c.Backup())
+		what := "The file as it was"
+		if c.OldBackup() {
+			what = "The file from before ngmux's hooks, without what you changed since"
+		}
+		fmt.Fprintf(out, "%s: %s\n", what, c.Backup())
 	}
 	if sub == "uninstall" {
 		return nil
