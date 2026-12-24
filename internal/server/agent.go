@@ -62,7 +62,8 @@ type agent struct {
 
 	kind, account, role string
 
-	dir string // the folder it works in, "" if unknown
+	dir  string // the folder it works in, "" if unknown
+	repo string // the repository that is in, "" for none
 	// told is what it last heard about the agents next to it.
 	told string
 
@@ -468,6 +469,8 @@ func (s *Server) agentReport(args []string) error {
 		}
 	}
 	kind, sid := flags["kind"], flags["session"]
+	dir := printable(flags["dir"])
+	repo := repoOf(dir)
 
 	s.agentMu.Lock()
 	defer s.agentMu.Unlock()
@@ -493,7 +496,7 @@ func (s *Server) agentReport(args []string) error {
 		if other || restarted { // what the previous session left is not of this one
 			a.usage, a.resetsAt, a.lastMessage, a.pid = -1, 0, "", 0
 			a.draft, a.hops, a.nudge = false, 0, 0
-			a.dir, a.told = "", ""
+			a.dir, a.repo, a.told = "", "", ""
 			if kind != "" && kind != a.kind {
 				a.accepts = s.opts.agentTasks // the user allowed another program
 			}
@@ -510,8 +513,9 @@ func (s *Server) agentReport(args []string) error {
 		if pid != 0 {
 			a.pid = pid
 		}
-		if v := printable(flags["dir"]); v != "" && !within(v, a.dir) {
-			a.dir = v
+		// In a subfolder it still works on the same project.
+		if dir != "" && (repo == "" || repo != a.repo || !within(dir, a.dir)) {
+			a.dir, a.repo = dir, repo
 		}
 		if usage >= 0 {
 			a.usage, a.resetsAt = usage, resetsAt

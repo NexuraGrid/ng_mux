@@ -26,14 +26,15 @@ const maxAgents = 12
 var startable = []string{"claude", "codex"}
 
 // agentNew is `agent new NAME --kind KIND --dir DIR [--role ROLE] [--text TEXT]
-// [--pane ID]`: it opens a window where that agent runs. Worktrees and defaults
+// [--pane ID] [--by KIND]`: it opens a window where that agent runs. Worktrees and defaults
 // are up to the client.
 //
 // --pane is where the command was run. From a shell the text is what the user
 // tells the new agent. From an agent it becomes a task, so that nobody takes
-// another agent's words for the user's.
+// another agent's words for the user's. --by says that an agent ran the command,
+// for one that ngmux does not know because it has no hooks.
 func (s *Server) agentNew(args []string) (string, error) {
-	flags, rest, err := agentArgs(args, "pane kind dir role text", "")
+	flags, rest, err := agentArgs(args, "pane kind dir role text by", "")
 	if err != nil {
 		return "", err
 	}
@@ -50,6 +51,9 @@ func (s *Server) agentNew(args []string) (string, error) {
 	}
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() || !filepath.IsAbs(dir) {
 		return "", fmt.Errorf("%q is not a folder", dir)
+	}
+	if _, err := s.findAgent(kind); err != nil {
+		return "", fmt.Errorf("%s is not installed, or not in the PATH that ngmux was started with", kind)
 	}
 	if len(text) > maxTaskText {
 		return "", fmt.Errorf("the text has %d bytes, more than %d: write it to a file and name the file", len(text), maxTaskText)
@@ -74,7 +78,11 @@ func (s *Server) agentNew(args []string) (string, error) {
 	}
 	s.notifyAll(fmt.Sprintf("%s started the agent %s: Ctrl-b a goes to it", by, name))
 	if text != "" {
-		told, err := s.agentAsk([]string{name, "--pane", flags["pane"], "--text", text}, true)
+		ask := []string{name, "--text", text}
+		if pane, ok := flags["pane"]; ok {
+			ask = append(ask, "--pane", pane)
+		}
+		told, err := s.agentAsk(ask, true)
 		if err != nil {
 			return "", fmt.Errorf("%s runs, but did not get the task: %w", name, err)
 		}
@@ -108,6 +116,9 @@ func (s *Server) openAgent(self, name, text string, flags map[string]string) (se
 			return false
 		})
 	}
+	if by == "" && flags["by"] != "" {
+		by = printable(flags["by"])
+	}
 	if by != "" && len(names) >= maxAgents {
 		return nil, "", fmt.Errorf("%d agents run already: ask the user to start another, with n in the Ctrl-b a panel", len(names))
 	}
@@ -137,7 +148,7 @@ func (s *Server) openAgent(self, name, text string, flags map[string]string) (se
 		sess.cur = cur // the user did not ask for it here
 	}
 	for _, p := range w.panes {
-		p.agent = &agent{name: name, named: true, kind: kind, role: printable(flags["role"]), dir: dir,
+		p.agent = &agent{name: name, named: true, kind: kind, role: printable(flags["role"]), dir: dir, repo: repoOf(dir),
 			state: agentUnknown, since: time.Now(), usage: -1, mail: mail{accepts: s.opts.agentTasks}}
 	}
 	return sess, by, nil
@@ -221,8 +232,22 @@ func (p *pane) dir() string {
 	return dir
 }
 
-// within reports whether dir is parent or inside it. An agent that enters a
-// subfolder still works on the same project.
+// repoOf is the top of the git repository that dir is in, "" for none.
+func repoOf(dir string) string {
+	if !filepath.IsAbs(dir) {
+		return ""
+	}
+	for dir = filepath.Clean(dir); ; dir = filepath.Dir(dir) {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return dir
+		}
+		if dir == filepath.Dir(dir) {
+			return ""
+		}
+	}
+}
+
+// within reports whether dir is parent or inside it.
 func within(dir, parent string) bool {
 	if parent == "" {
 		return false

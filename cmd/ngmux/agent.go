@@ -227,6 +227,12 @@ func codexPID(kind string) int {
 // than one word is the text.
 func agentNew(ep ipc.Endpoint, args []string, out io.Writer, pane string) error {
 	n := client.NewAgent{Pane: pane}
+	switch { // agents mark what they run
+	case os.Getenv("CLAUDECODE") != "":
+		n.By = agenthook.Claude
+	case os.Getenv("CODEX_THREAD_ID") != "":
+		n.By = agenthook.Codex
+	}
 	var rest []string
 	for i := 0; i < len(args); i++ {
 		value := map[string]*string{"--kind": &n.Kind, "--dir": &n.Dir, "--role": &n.Role}[args[i]]

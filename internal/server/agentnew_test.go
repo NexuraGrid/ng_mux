@@ -3,7 +3,9 @@ package server
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -147,22 +149,52 @@ func TestAgentNewErrors(t *testing.T) {
 func TestAgentFolderFollowsReports(t *testing.T) {
 	srv, ff, _ := setupSession(t)
 	fp := ff.last()
-	dir := filepath.FromSlash
+	base := t.TempDir()
+	at := func(parts ...string) string { return filepath.Join(append([]string{base}, parts...)...) }
+	for _, dir := range []string{at("api", ".git"), at("api", "src"), at("web", ".git"), at("notes", "old")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	report(t, srv, fp, "--kind claude --session s --state idle")
 	for _, step := range [][2]string{
-		{"/src/api", "/src/api"},
-		{"/src/api/web", "/src/api"}, // it only went into a subfolder
-		{"/src/api2", "/src/api2"},
-		{"/src/ui", "/src/ui"},
+		{at("api"), at("api")},
+		{at("api", "src"), at("api")}, // still the same project
+		{base, base},
+		{at("web"), at("web")}, // inside the last one, but a project of its own
+		{at("notes"), at("notes")},
+		{at("notes", "old"), at("notes", "old")},
+		{at("api", "src"), at("api", "src")},
+		{at("api"), at("api")},
 	} {
-		report(t, srv, fp, "--session s --dir "+step[0])
-		if got := oneAgent(t, srv).Dir; got != dir(step[1]) {
+		report(t, srv, fp, "--session s --dir '"+step[0]+"'")
+		if got := oneAgent(t, srv).Dir; got != step[1] {
 			t.Fatalf("after %s: %s, want %s", step[0], got, step[1])
 		}
 	}
 	report(t, srv, fp, "--session other --state idle")
 	if got := oneAgent(t, srv).Dir; got != "" {
 		t.Fatalf("a new session kept %s", got)
+	}
+}
+
+// An agent without hooks is unknown to ngmux, but its commands carry its mark.
+func TestAgentNewFromUnknownAgent(t *testing.T) {
+	srv, ff, sess := setupSession(t)
+	out := exec(t, srv, fmt.Sprintf("agent new c --kind claude --dir / --pane %d --by claude --text 'words of an agent'", ff.last().p.uid))
+	wantText(t, out, "task #1 is for c", "until the user allows it")
+	if spec := specOf(t, ff.last()); !slices.Equal(spec.Argv, []string{"claude"}) || sess.cur != 0 {
+		t.Fatalf("spec = %+v, window %d", spec, sess.cur)
+	}
+}
+
+func TestAgentNewNotInstalled(t *testing.T) {
+	srv, ff, _ := setupSession(t)
+	srv.findAgent = func(string) (string, error) { return "", errors.New("no") }
+	n := ff.count()
+	execErr(t, srv, "agent new x --kind claude --dir /", "not installed")
+	if ff.count() != n || len(agentsOf(t, srv)) != 0 {
+		t.Fatal("a window was opened all the same")
 	}
 }
 

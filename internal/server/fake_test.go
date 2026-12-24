@@ -382,6 +382,7 @@ func newTestServerWith(t testing.TB, adjust func(*sessionOpts)) (*Server, *fakeF
 	}
 	adjust(&opts)
 	srv := newServer(ipc.Endpoint{Name: "test"}, 80, 24, nil, opts)
+	srv.findAgent = func(name string) (string, error) { return name, nil }
 	t.Cleanup(srv.shutdownAll)
 	return srv, ff
 }

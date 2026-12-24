@@ -35,21 +35,35 @@ func Root(dir string) string {
 // it has none.
 func home(dir string) (string, error) {
 	out, err := git(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil {
+	if errors.Is(err, exec.ErrNotFound) {
+		return "", errors.New("git is not installed")
+	} else if err != nil {
 		return "", fmt.Errorf("%s is not in a git repository", dir)
 	}
 	common := filepath.FromSlash(out)
 	if filepath.Base(common) == ".git" {
 		return filepath.Dir(common), nil
 	}
-	if root := Root(dir); root != "" && strings.Contains(out, "/.git/modules/") {
-		return root, nil // a submodule keeps its repository elsewhere
+	// The repository of a submodule, or one made so, is not in its folder.
+	if own, err := git(dir, "rev-parse", "--absolute-git-dir"); err == nil && own == out {
+		if root := Root(dir); root != "" {
+			return root, nil
+		}
 	}
 	return common, nil
 }
 
+// place is where the worktree called name goes: next to home, and for a submodule
+// next to the outermost repository, which would see it as a change.
 func place(home, name string) string {
 	base := strings.TrimSuffix(filepath.Base(home), ".git")
+	for {
+		super, err := git(home, "rev-parse", "--show-superproject-working-tree")
+		if err != nil || super == "" {
+			break
+		}
+		home = filepath.FromSlash(super)
+	}
 	return filepath.Join(filepath.Dir(home), base+"-worktrees", name)
 }
 
@@ -115,7 +129,10 @@ func (t Tree) Remove() error {
 			return err
 		}
 	}
-	_ = os.Remove(filepath.Dir(t.Root)) // only if it is empty
+	parent := filepath.Dir(t.Root)
+	if fi, err := os.Lstat(parent); err == nil && fi.IsDir() { // not a file of the user's
+		_ = os.Remove(parent) // only if it is empty
+	}
 	if tip, err := git(t.repo, "rev-parse", "refs/heads/"+t.Branch); err != nil || tip != t.commit {
 		return fmt.Errorf("the branch %s has commits, so it stays", t.Branch)
 	}
@@ -165,7 +182,10 @@ func Slug(text string) string {
 	})
 	s := ""
 	for n, w := range words {
-		w = strings.Trim(strings.ReplaceAll(w, "..", "."), "._")
+		for strings.Contains(w, "..") { // git refuses it
+			w = strings.ReplaceAll(w, "..", ".")
+		}
+		w = strings.Trim(w, "._")
 		if n == maxSlugWords {
 			break
 		}

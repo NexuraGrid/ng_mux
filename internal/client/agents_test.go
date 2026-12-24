@@ -102,6 +102,8 @@ func TestAgentPickerPopup(t *testing.T) {
 	a.agents[0].Dir = "/src/api"
 	a.sel = "backend"
 	check(a, 78, 23, "0:0.0 api  /src/api")
+	a.agents[0].Dir = "/a/very/long/path/to/where/all/the/projects/are/kept/api-worktrees/fix-login"
+	check(a, 78, 23, "0:0.0 api  …", "/fix-login")
 	failed := &agentPicker{}
 	failed.refresh(func() ([]protocol.AgentInfo, error) { return nil, errors.New("older server") })
 	check(failed, 78, 23, "older server")

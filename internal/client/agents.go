@@ -117,12 +117,14 @@ func tasksText(ag protocol.AgentInfo) string {
 	return ""
 }
 
-// where is the name of the agent's window and its folder.
-func where(ag protocol.AgentInfo) string {
-	if ag.Dir == "" {
+// where is the name of the agent's window and its folder, of which the end tells
+// most, in at most w columns if they fit at all.
+func where(ag protocol.AgentInfo, w int) string {
+	room := w - vterm.StringWidth(ag.WindowName) - 2
+	if ag.Dir == "" || room < 8 {
 		return ag.WindowName
 	}
-	return ag.WindowName + "  " + tilde(ag.Dir)
+	return ag.WindowName + "  " + lastPart(tilde(ag.Dir), room)
 }
 
 // popup lays the panel out for a terminal area of maxW x maxH. When not all
@@ -158,15 +160,20 @@ func (a *agentPicker) popup(now time.Time, maxW, maxH int) (popup, bool) {
 		}
 		lo := max(0, min(a.index()-room/2, len(a.agents)-room))
 		hi := min(lo+room, len(a.agents))
+		keyW := 0
+		for i, ag := range a.agents[lo:hi] {
+			keyW = max(keyW, vterm.StringWidth(fmt.Sprintf("> %d %s", lo+i+1, ag.Name)))
+		}
 		for i, ag := range a.agents[lo:hi] {
 			cursor := "  "
 			if ag.Name == a.sel {
 				cursor = "> "
 			}
+			text := fmt.Sprintf("%-*s %*s  %*s  %-*s%s:%d.%d ", w.state, ag.State, w.age, ag.Age(now),
+				w.usage, ag.UsageText(), w.tasks, tasksText(ag), ag.Session, ag.Window, ag.Index)
 			rows = append(rows, popupRow{
-				key: fmt.Sprintf("%s%d %s", cursor, lo+i+1, ag.Name),
-				text: fmt.Sprintf("%-*s %*s  %*s  %-*s%s:%d.%d %s", w.state, ag.State, w.age, ag.Age(now),
-					w.usage, ag.UsageText(), w.tasks, tasksText(ag), ag.Session, ag.Window, ag.Index, where(ag)),
+				key:  fmt.Sprintf("%s%d %s", cursor, lo+i+1, ag.Name),
+				text: text + where(ag, maxW-4-keyW-2-vterm.StringWidth(text)),
 			})
 		}
 		if hidden := len(a.agents) - (hi - lo); hidden > 0 {
@@ -201,6 +208,13 @@ type popupArea struct {
 	pal  *theme.Palette
 	// clear wipes the popup that is up.
 	clear func(*strings.Builder)
+	size  termio.Size // of the terminal when it was drawn
+}
+
+// resized reports whether the popup up now was laid out for another size.
+func (a *popupArea) resized() bool {
+	size, err := termio.GetSize(a.term)
+	return err == nil && size != a.size
 }
 
 // draw replaces the popup with the one lay makes for the terminal's size. It
@@ -210,6 +224,7 @@ func (a *popupArea) draw(lay func(maxW, maxH int) (popup, bool)) bool {
 	if err != nil {
 		return false
 	}
+	a.size = size
 	pop, ok := lay(size.Cols-2, size.Rows-1)
 	if !ok {
 		return false
@@ -329,9 +344,14 @@ func fillAgentForm(br *inReader, area *popupArea, d agentDaemon, running []proto
 		if !area.draw(f.popup) {
 			return "", nil
 		}
-		b, err := br.ReadByte()
-		if err != nil {
-			return "", err
+		b, ok := br.ReadByteTimeout(agentsRefresh)
+		for ; !ok; b, ok = br.ReadByteTimeout(agentsRefresh) {
+			if br.ended() {
+				return "", br.readErr()
+			}
+			if area.resized() && !area.draw(f.popup) {
+				return "", nil
+			}
 		}
 		key := string([]byte{b})
 		if b == 0x1b {

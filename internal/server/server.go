@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net"
+	osexec "os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,6 +55,8 @@ type Server struct {
 	tasks     []*task
 	lastTask  int
 	mailTimes mailTimes
+	// findAgent finds the program of an agent: exec.LookPath but in tests.
+	findAgent func(name string) (string, error)
 
 	quitOnce sync.Once
 	done     chan struct{}
@@ -97,6 +100,7 @@ func newServer(ep ipc.Endpoint, initCols, initRows int, logger *log.Logger, opts
 		done:       make(chan struct{}),
 		lastMinute: -1,
 		mailTimes:  defaultMailTimes,
+		findAgent:  osexec.LookPath,
 	}
 }
 

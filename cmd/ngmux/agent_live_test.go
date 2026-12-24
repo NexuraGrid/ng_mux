@@ -15,6 +15,7 @@ import (
 
 	"github.com/MauricioJC3/ng_mux/internal/client"
 	"github.com/MauricioJC3/ng_mux/internal/ipc"
+	"github.com/MauricioJC3/ng_mux/internal/launch"
 	"github.com/MauricioJC3/ng_mux/internal/protocol"
 	"github.com/MauricioJC3/ng_mux/internal/server"
 )
@@ -174,6 +175,13 @@ func TestProcessInfo(t *testing.T) {
 }
 
 func TestAgentNewCommand(t *testing.T) {
+	bin := t.TempDir()
+	for _, name := range []string{"claude", "codex"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexec cat\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	ep, ask, pane := liveServer(t)
 	dir := t.TempDir()
 	repo := filepath.Join(dir, "api")
@@ -221,9 +229,28 @@ func TestAgentNewCommand(t *testing.T) {
 		t.Errorf("a branch was left behind: %q %v", out, err)
 	}
 
+	// Run by an agent that ngmux does not know, the text is not the user's.
+	t.Setenv("CLAUDECODE", "1")
+	if out, err := start("three", "do it", "--dir", repo, "--kind", "claude"); err != nil || !strings.Contains(out, "is for three") {
+		t.Errorf("from an unknown agent: %q, %v", out, err)
+	}
+	t.Setenv("CLAUDECODE", "")
+
 	// The hooks say where the agent of the pane works.
 	agentHook(ep, "hook", "claude", strings.NewReader(`{"hook_event_name":"SessionStart","session_id":"s","cwd":"/src/web"}`), io.Discard, pane)
 	if got := ask("agent list"); !strings.Contains(got, "/src/web") {
 		t.Fatalf("no folder in:\n%s", got)
 	}
+}
+
+// TestMain makes this test binary do what the daemon starts it for: it opens the
+// panes of agents with its own executable, and must not run the tests there.
+func TestMain(m *testing.M) {
+	if len(os.Args) == 4 && os.Args[1] == "agent" && os.Args[2] == "run" {
+		if err := launch.Run(os.Args[3], func() {}); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	os.Exit(m.Run())
 }

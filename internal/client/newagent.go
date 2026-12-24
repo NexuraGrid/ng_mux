@@ -31,6 +31,7 @@ type NewAgent struct {
 	Text     string // what it is told first
 	Worktree bool   // give it a copy of the repository on a branch of its own
 	Pane     string // the pane the command was run in, "" for none
+	By       string // what kind of agent ran the command, "" for the user
 }
 
 // installedKinds are the agents found on this machine, or all of them if none
@@ -94,6 +95,9 @@ func expandHome(dir string) string {
 func agentPlaces(ep ipc.Endpoint) (p protocol.AgentPlaces, err error) {
 	out, err := Query(ep, "agent places --json", startTimeout)
 	if err != nil {
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			err = errors.New("the ngmux server does not answer")
+		}
 		if strings.HasPrefix(err.Error(), "unknown ") {
 			err = errors.New("the running server is an older ngmux: restart it with 'ngmux kill-server', which ends its sessions")
 		}
@@ -136,13 +140,16 @@ func (n NewAgent) Start(ep ipc.Endpoint) (name, said string, err error) {
 		n.Dir = tree.Dir
 	}
 	args := []string{"agent", "new", name, "--kind", n.Kind, "--dir", n.Dir}
-	for flag, v := range map[string]string{"--role": n.Role, "--text": n.Text, "--pane": n.Pane} {
+	for flag, v := range map[string]string{"--role": n.Role, "--text": n.Text, "--pane": n.Pane, "--by": n.By} {
 		if v != "" {
 			args = append(args, flag, v)
 		}
 	}
 	said, err = Query(ep, JoinArgs(args), startTimeout)
 	if err != nil {
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			err = fmt.Errorf("the ngmux server does not answer; if %s does not start, its folder is %s", name, n.Dir)
+		}
 		if n.Worktree && !agentStarted(ep, name) {
 			if undo := tree.Remove(); undo != nil {
 				err = fmt.Errorf("%w (%s stays: %v)", err, tree.Root, undo)

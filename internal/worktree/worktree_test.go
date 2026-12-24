@@ -153,7 +153,7 @@ func TestCreateCleansUpAfterGit(t *testing.T) {
 	})
 	t.Run("no room for the folder", func(t *testing.T) {
 		dir := repo(t)
-		if err := os.WriteFile(dir+"-worktrees", nil, 0o644); err != nil { // a file is in its place
+		if err := os.WriteFile(dir+"-worktrees", []byte("mine"), 0o644); err != nil { // a file is in its place
 			t.Fatal(err)
 		}
 		if _, err := Create(dir, "one"); err == nil {
@@ -162,7 +162,45 @@ func TestCreateCleansUpAfterGit(t *testing.T) {
 		if got := runGit(t, dir, "branch", "--list", "one"); got != "" {
 			t.Errorf("the branch stayed: %q", got)
 		}
+		if b, err := os.ReadFile(dir + "-worktrees"); err != nil || string(b) != "mine" {
+			t.Errorf("a file of the user is gone: %q, %v", b, err)
+		}
 	})
+}
+
+// A copy of a submodule inside the outer repository would show up there as a
+// change, and one next to a git folder kept elsewhere would not be found.
+func TestCreateOutsideOfOtherRepositories(t *testing.T) {
+	lib := repo(t)
+	base := filepath.Dir(lib)
+	super := filepath.Join(base, "super")
+	runGit(t, base, "init", "-q", super)
+	runGit(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "vendor/lib")
+	w, err := Create(filepath.Join(super, "vendor", "lib"), "job")
+	if err != nil || w.Root != filepath.Join(base, "lib-worktrees", "job") {
+		t.Fatalf("submodule: %+v, %v", w, err)
+	}
+	if err := w.Remove(); err != nil {
+		t.Fatal(err)
+	}
+
+	store := t.TempDir()
+	runGit(t, base, "init", "-q", "--separate-git-dir", filepath.Join(store, "x.git"), filepath.Join(base, "work"))
+	runGit(t, filepath.Join(base, "work"), "commit", "-q", "--allow-empty", "-m", "x")
+	if w, err = Create(filepath.Join(base, "work"), "job"); err != nil || w.Root != filepath.Join(base, "work-worktrees", "job") {
+		t.Fatalf("git folder elsewhere: %+v, %v", w, err)
+	}
+	if err := w.Remove(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCreateWithoutGit(t *testing.T) {
+	dir := repo(t)
+	t.Setenv("PATH", t.TempDir())
+	if _, err := Create(dir, "x"); err == nil || !strings.Contains(err.Error(), "git is not installed") {
+		t.Fatalf("err = %v", err)
+	}
 }
 
 // Remove must never lose work.
@@ -186,6 +224,7 @@ func TestRemoveKeepsWork(t *testing.T) {
 
 func TestSlug(t *testing.T) {
 	for in, want := range map[string]string{
+		"fix...the bug.....now":                   "fix.the-bug.now",
 		"arreglá el login":                        "arregla-el-login",
 		"Fix the login page, it breaks on mobile": "fix-the-login-page",
 		"  ¿Qué   pasó? ":                         "que-paso",
