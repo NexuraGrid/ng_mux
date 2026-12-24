@@ -22,7 +22,7 @@ Branch: `feat/agent-talk`, from main `f2488c7`. Delivery: ask-on-risk. Tests: `g
 | T2 Tasks in the daemon | S1-S7 | inline | done, commit 1 |
 | T3 Hooks that deliver | S5, S6 | inline | done, commit 1 |
 | T4 CLI, panel, config, README | S3, S4 | inline | done, commit 1 |
-| T5 Live check with Claude Code and Codex, independent verifier | S2 | inline + verifier | live check done (L6), verifier running |
+| T5 Live check with Claude Code and Codex, independent verifier | S2 | inline + verifier | done, L6-L10 |
 
 ## Log
 
@@ -35,3 +35,4 @@ Branch: `feat/agent-talk`, from main `f2488c7`. Delivery: ask-on-risk. Tests: `g
 - L7 Risk: item 4 (concurrency: timers and hooks from several processes) and item 2 (the permission to take work). Independent verifier.
 - L8 Independent verifier: S1, S3-S5, S7, S8 met; one blocker and four defects, all fixed with tests. Two agents that asked each other waited forever: now an agent that waits for part of its task takes other work meanwhile, and gets each answer in the turn of the task it belongs to. Also: tasks of an agent that ends fail at once and are noticed with no client attached (every 5 s); Codex out of quota fails its task; only the exact typed line counts as ngmux's; answers go to the session that asked; a task whose hook ran out of time is given again.
 - L9 Left as is: the permission is a guard against mistakes, not a lock (a program can attach a client of its own), and so is the cap on tasks in a row. README says the first.
+- L10 Recheck by the verifier: all confirmed fixed; 600 random runs of two and three agents with interrupts, cancels and session changes left no task open and no answer in the wrong task. Two small leftovers fixed with tests: text pasted during a permission prompt, and cancelling part of an earlier task.

@@ -423,10 +423,31 @@ func TestTaskLostOnTheWay(t *testing.T) {
 }
 
 func TestTextTypedWhileBlocked(t *testing.T) {
-	for keys, want := range map[string]bool{"y": false, "\r": false, "2": false, "\x1b[B": false, "h": true, "half": true} {
+	for keys, want := range map[string]bool{"y": false, "\r": false, "2": false, "\x1b[B": false, "h": true, "half": true, "\x1b[200~half\x1b[201~": true} {
 		a := &agent{state: agentBlocked}
 		if a.typed([]byte(keys)); a.draft != want {
 			t.Errorf("%q: draft = %v", keys, a.draft)
 		}
 	}
+}
+
+// An agent that cancels part of an earlier task, while on a newer one, still
+// gets back to the earlier one.
+func TestCancelPartOfAnEarlierTask(t *testing.T) {
+	srv, a, b := twoAgents(t)
+	allow(t, srv, "a", "on")
+	report(t, srv, b, "--session s-b --state working")
+	exec(t, srv, "agent ask a --text first")
+	turn(t, srv, a, "a", "--on prompt --id 1")
+	ask(t, srv, a, "b", "part")
+	exec(t, srv, "agent ask a --text second")
+	wantText(t, turn(t, srv, a, "a", "--on stop"), "second")
+	exec(t, srv, fmt.Sprintf("agent cancel 2 --pane %d", a.p.uid))
+	wantText(t, turn(t, srv, a, "a", "--on stop --message 'second done'"), "did not finish task #2")
+	wantTask(t, srv, 1, "working", "")
+	if got := turn(t, srv, a, "a", "--on stop --message 'first done'"); got != "" {
+		t.Fatalf("got %q", got)
+	}
+	wantTask(t, srv, 1, "done", "first done")
+	wantTask(t, srv, 3, "done", "second done")
 }

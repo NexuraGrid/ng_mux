@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -536,7 +537,7 @@ func (a *agent) typed(data []byte) {
 	case "\x1b[I", "\x1b[O":
 		return // the terminal got or lost the focus
 	}
-	if a.state == agentBlocked && (len(data) == 0 || data[0] < ' ' || len(data) == 1 && strings.Contains("0123456789yYnN", string(data))) {
+	if a.state == agentBlocked && !bytes.HasPrefix(data, []byte("\x1b[200~")) && (len(data) == 0 || data[0] < ' ' || len(data) == 1 && strings.Contains("0123456789yYnN", string(data))) {
 		return // an answer to the permission prompt leaves nothing behind
 	}
 	a.draft = true
@@ -609,8 +610,10 @@ func (s *Server) agentTask(args []string, cancel bool) (string, error) {
 				return "", err
 			}
 			_ = s.withPane(uid, func(p *pane) error {
-				if p.agent != nil && p.agent == t.from {
-					t.owed = false // it knows
+				// It knows, unless what this was part of has to wait its turn:
+				// being told then is what takes it up again.
+				if p.agent != nil && p.agent == t.from && t.parent == p.agent.current() {
+					t.owed = false
 				}
 				return nil
 			})
