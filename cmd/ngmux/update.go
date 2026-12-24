@@ -106,7 +106,8 @@ func selfUpdate(out io.Writer, force bool) error {
 	if err := replaceExecutable(exe, blob); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "updated to %s — restart any running ngmux clients\n", rel.TagName)
+	fmt.Fprintf(out, "updated to %s\n", rel.TagName)
+	fmt.Fprintln(out, "a server that is already running stays on the old version until you run `ngmux kill-server` (this closes every session)")
 	return nil
 }
 
