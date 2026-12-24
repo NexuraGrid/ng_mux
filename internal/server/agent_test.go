@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -135,29 +136,50 @@ func TestAgentReportFor(t *testing.T) {
 	}
 }
 
+// An agent started by the pane's own inherits its NGMUX_PANE. While the owner's
+// process lives, whatever it is doing, nobody else speaks for the pane.
 func TestAgentReportIgnoresNestedSession(t *testing.T) {
 	srv, ff, _ := setupSession(t)
 	fp := ff.last()
-	report(t, srv, fp, "--kind claude --session a --state working")
-	// An agent started by this one inherits its NGMUX_PANE.
-	report(t, srv, fp, "--kind codex --session b --state working")
-	report(t, srv, fp, "--kind codex --session b --state idle --usage 90")
-	report(t, srv, fp, "--kind codex --session b --state exited")
-	a := oneAgent(t, srv)
-	if a.Kind != "claude" || a.State != "working" || a.Usage != nil {
-		t.Fatalf("nested agent changed its owner: %+v", a)
+	owner := fmt.Sprintf("--kind claude --session a --pid %d ", os.Getpid())
+	for _, state := range []string{"working", "blocked", "idle"} {
+		report(t, srv, fp, owner+"--usage 12 --message hello --state "+state)
+		for _, nested := range []string{"idle", "working", "blocked", "idle --usage 90", "working --from blocked", "exited"} {
+			report(t, srv, fp, "--kind claude --session b --pid 1 --state "+nested)
+		}
+		a := oneAgent(t, srv)
+		if a.State != state || a.Usage == nil || *a.Usage != 12 {
+			t.Fatalf("a nested agent changed its %s owner: %+v", state, a)
+		}
 	}
-	// Once the owner is idle, a new session in the pane takes over.
-	report(t, srv, fp, "--session a --state idle --usage 12")
-	report(t, srv, fp, "--kind codex --session c --state idle")
-	a = oneAgent(t, srv)
-	if a.Kind != "codex" || a.Name != "codex" || a.Usage != nil {
-		t.Fatalf("new session did not take over: %+v", a)
+	if got := exec(t, srv, "agent read claude --last"); got != "hello" {
+		t.Fatalf("last message = %q", got)
 	}
-	// The late goodbye of the previous session changes nothing.
-	report(t, srv, fp, "--kind claude --session a --state exited")
-	if a := oneAgent(t, srv); a.State != "idle" {
-		t.Fatalf("old session ended the new one: %+v", a)
+}
+
+func TestAgentTakeover(t *testing.T) {
+	const deadPID = 1<<31 - 2 // above any pid_max
+	for _, tc := range []struct{ name, first, second string }{
+		{"killed in the middle of a turn", fmt.Sprintf("--session a --pid %d --state working", deadPID), "--session b --pid 1"},
+		{"killed while blocked", fmt.Sprintf("--session a --pid %d --state blocked", deadPID), "--session b --pid 1"},
+		{"process unknown", "--session a --state working", "--session b"},
+		{"same process, /clear", fmt.Sprintf("--session a --pid %d --state idle", os.Getpid()), fmt.Sprintf("--session b --pid %d", os.Getpid())},
+	} {
+		srv, ff, _ := setupSession(t)
+		fp := ff.last()
+		report(t, srv, fp, "--kind claude --usage 50 "+tc.first)
+		report(t, srv, fp, "--kind codex --state idle "+tc.second)
+		a := oneAgent(t, srv)
+		if a.Kind != "codex" || a.Name != "codex" || a.State != "idle" || a.Usage != nil {
+			t.Fatalf("%s: the new session did not take over: %+v", tc.name, a)
+		}
+		// Late words of the previous session change nothing.
+		for _, late := range []string{"--state exited", "--usage 80", "--state working --from blocked"} {
+			report(t, srv, fp, "--kind claude --session a "+late)
+		}
+		if a := oneAgent(t, srv); a.Kind != "codex" || a.State != "idle" || a.Usage != nil {
+			t.Fatalf("%s: the old session changed the new one: %+v", tc.name, a)
+		}
 	}
 }
 

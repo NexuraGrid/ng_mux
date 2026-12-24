@@ -101,7 +101,7 @@ func agentHook(ep ipc.Endpoint, sub, kind string, in io.Reader, pane string) {
 		if sub == "statusline" {
 			report = agenthook.Statusline(input)
 		} else {
-			report = agenthook.Report(kind, input)
+			report = agenthook.Report(kind, input, os.Getenv)
 		}
 		if report != nil {
 			args := append([]string{"agent", "report", "--pane", pane}, report...)

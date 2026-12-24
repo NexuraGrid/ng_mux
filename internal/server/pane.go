@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -125,11 +126,17 @@ func startPane(id layout.PaneID, cols, rows int, shell []string, histLimit int) 
 // which pane it runs in. Unlike the pane's place in the layout it never changes.
 const paneEnv = "NGMUX_PANE"
 
+// agentEnv are variables that agents give to what they run, and by which their
+// hooks know they were started by another agent. A daemon started by an agent
+// must not pass them on to every pane.
+var agentEnv = []string{"CLAUDECODE", "CODEX_THREAD_ID"}
+
 // paneEnviron is the environment of a pane's child, from the daemon's own.
 func paneEnviron(base []string, uid uint64) []string {
 	env := make([]string, 0, len(base)+2)
 	for _, kv := range base {
-		if !strings.HasPrefix(kv, paneEnv+"=") {
+		name, _, _ := strings.Cut(kv, "=")
+		if name != paneEnv && !slices.Contains(agentEnv, name) {
 			env = append(env, kv)
 		}
 	}

@@ -2,10 +2,14 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
+	"os"
+	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -60,6 +64,7 @@ type agent struct {
 	// session is the agent's own session id, "" if it never said. It tells the
 	// agent of the pane from another one it started, which inherits NGMUX_PANE.
 	session string
+	pid     int // the agent's process, 0 if unknown
 
 	state agentState
 	since time.Time // when state last changed
@@ -78,8 +83,22 @@ func (a *agent) setState(st agentState) {
 	}
 }
 
-// busy reports whether the agent is in the middle of a turn.
-func (a *agent) busy() bool { return a.state == agentWorking || a.state == agentBlocked }
+// alive reports whether the agent's process is known to be running.
+func (a *agent) alive() bool {
+	if a.pid <= 0 {
+		return false
+	}
+	p, err := os.FindProcess(a.pid)
+	if err != nil {
+		return false // Windows looks the process up right here
+	}
+	defer p.Release()
+	if runtime.GOOS == "windows" {
+		return true
+	}
+	err = p.Signal(syscall.Signal(0))
+	return err == nil || errors.Is(err, os.ErrPermission)
+}
 
 // answered notes that the user typed data into the agent's pane. No agent says
 // that its permission prompt was answered until the tool it allowed ends, which
@@ -341,8 +360,12 @@ func (s *Server) agentRegister(args []string) error {
 // nobody registered gets one named after its kind. --from makes the change of
 // state conditional on the present one. --for says what a blocked agent waits
 // for; with --from blocked, only the end of that same thing unblocks it.
+//
+// A report from a session other than the one the pane has is either from a new
+// agent, which takes the pane over, or from one that the pane's agent started.
+// It is the second as long as the process of the pane's agent runs.
 func (s *Server) agentReport(args []string) error {
-	flags, rest, err := agentArgs(args, "pane kind session state from for usage resets-at message", "")
+	flags, rest, err := agentArgs(args, "pane kind session pid state from for usage resets-at message", "")
 	if err != nil {
 		return err
 	}
@@ -377,6 +400,12 @@ func (s *Server) agentReport(args []string) error {
 			return fmt.Errorf("bad --resets-at %q: want Unix seconds", v)
 		}
 	}
+	pid := 0
+	if v, ok := flags["pid"]; ok {
+		if pid, err = strconv.Atoi(v); err != nil || pid < 1 {
+			return fmt.Errorf("bad --pid %q", v)
+		}
+	}
 	kind, sid := flags["kind"], flags["session"]
 
 	s.agentMu.Lock()
@@ -385,8 +414,11 @@ func (s *Server) agentReport(args []string) error {
 	return s.withPane(uid, func(p *pane) error {
 		a := p.agent
 		other := a != nil && sid != "" && a.session != "" && sid != a.session
-		if other && (a.busy() || state == "" || state == agentExited) {
-			return nil // started by the pane's agent, or a late word from the one before
+		if other && (state == "" || state == agentExited || from != "") {
+			return nil // nothing a new agent starts with
+		}
+		if other && pid != a.pid && a.alive() {
+			return nil
 		}
 		if a == nil {
 			if state == "" || state == agentExited || from != "" {
@@ -396,7 +428,7 @@ func (s *Server) agentReport(args []string) error {
 			p.agent = a
 		}
 		if other { // a new session took the pane over
-			a.usage, a.resetsAt, a.lastMessage = -1, 0, ""
+			a.usage, a.resetsAt, a.lastMessage, a.pid = -1, 0, "", 0
 			if kind != "" && kind != a.kind && !a.named {
 				a.name = freeAgentName(names, uid, kind)
 			}
@@ -406,6 +438,9 @@ func (s *Server) agentReport(args []string) error {
 		}
 		if sid != "" {
 			a.session = sid
+		}
+		if pid != 0 {
+			a.pid = pid
 		}
 		if usage >= 0 {
 			a.usage, a.resetsAt = usage, resetsAt
@@ -423,7 +458,7 @@ func (s *Server) agentReport(args []string) error {
 		a.setState(state)
 		a.waitsFor = what
 		if state == agentExited {
-			a.session = ""
+			a.session, a.pid = "", 0
 			if !a.named {
 				p.agent = nil
 			}
@@ -552,6 +587,9 @@ func (s *Server) agentFocus(cl *client, args []string) error {
 		}
 	}); err != nil {
 		return err
+	}
+	if s.sessionByName(name) != target { // renamed or closed just now
+		return fmt.Errorf("the session of %q changed, try again", args[0])
 	}
 	if cl.session() != name {
 		cl.setSession(name)

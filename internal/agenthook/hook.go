@@ -31,8 +31,9 @@ type event struct {
 }
 
 // Report turns the input of a hook into the arguments of `ngmux agent report`.
-// It returns nil when the event says nothing about the agent's state.
-func Report(kind string, input []byte) []string {
+// It returns nil when the event says nothing about the state of the pane's agent:
+// also when this one was started by another, which is the one the user sees.
+func Report(kind string, input []byte, getenv func(string) string) []string {
 	var ev event
 	if json.Unmarshal(input, &ev) != nil {
 		return nil
@@ -48,9 +49,24 @@ func Report(kind string, input []byte) []string {
 		tool = ev.Subagent + "/" + tool
 	}
 
+	// Agents mark the environment of what they run. Codex adds nothing to that
+	// of its hooks, so there any mark is another agent's.
+	if t := getenv("CODEX_THREAD_ID"); t != "" && t != ev.Session {
+		return nil
+	}
+	if kind == Codex && getenv("CLAUDECODE") != "" {
+		return nil
+	}
 	args := []string{"--kind", kind}
 	if ev.Session != "" {
 		args = append(args, "--session", ev.Session)
+	}
+	if kind == Claude {
+		// Claude Code marks its own hooks as well, so one started by another
+		// looks the same. The daemon tells them apart by their process.
+		if pid, err := strconv.Atoi(getenv("CLAUDE_PID")); err == nil && pid > 0 {
+			args = append(args, "--pid", strconv.Itoa(pid))
+		}
 	}
 	add := func(more ...string) { args = append(args, more...) }
 

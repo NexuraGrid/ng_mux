@@ -501,7 +501,8 @@ func forwardInput(br *inReader, out *lockedWriter, term *os.File, pc *protocol.C
 			// own the screen themselves and refresh on their own after. A prompt waits for
 			// this repaint to land before drawing on the bottom row.
 			settle := time.Duration(0)
-			if shown && cmd != 'm' && cmd != agentsKey {
+			ownPopup := (cmd == 'm' || cmd == agentsKey) && km.binds[string(rune(cmd))] == ""
+			if shown && !ownPopup {
 				pc.Write(protocol.Message{Type: protocol.TypeRefresh})
 				settle = promptSettle
 			}

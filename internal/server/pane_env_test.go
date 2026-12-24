@@ -16,6 +16,7 @@ import (
 // daemon started from inside a pane of another).
 func TestPaneEnvCarriesUID(t *testing.T) {
 	t.Setenv(paneEnv, "999999")
+	t.Setenv("CLAUDECODE", "1")
 	sess, err := newSession("work", 80, 24,
 		sessionOpts{historyLimit: 100, defaultShell: "/bin/sh"}, func(string) {})
 	if err != nil {
@@ -38,7 +39,7 @@ func TestPaneEnvCarriesUID(t *testing.T) {
 		t.Fatalf("want two panes with distinct uids, got %d", len(panes))
 	}
 	for _, p := range panes {
-		p.write([]byte("echo \"id=[$NGMUX_PANE] n=$(env | grep -c ^NGMUX_PANE=)\"\r"))
+		p.write([]byte("echo \"id=[$NGMUX_PANE] n=$(env | grep -cE '^(NGMUX_PANE|CLAUDECODE)=')\"\r"))
 		want := fmt.Sprintf("id=[%d] n=1", p.uid)
 		waitFor(t, func() bool {
 			return strings.Contains(paneText(p.vt.Freeze(), 0), want)

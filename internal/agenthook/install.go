@@ -37,13 +37,14 @@ type Change struct {
 	OtherStatusline bool
 
 	old, new []byte
+	hadOurs  bool // old already has hooks of ngmux
 	mode     fs.FileMode
 }
 
 // Empty reports whether there is nothing to write.
 func (c *Change) Empty() bool { return bytes.Equal(c.old, c.new) }
 
-// Backup is where Write keeps the file as it was.
+// Backup is where Write keeps the file as it was without ngmux's hooks.
 func (c *Change) Backup() string { return c.Path + ".ngmux-backup" }
 
 // Write saves the change, keeping a copy of a file that existed. The file is
@@ -59,7 +60,7 @@ func (c *Change) Write() error {
 	if !bytes.Equal(now, c.old) {
 		return fmt.Errorf("%s changed in the meantime, try again", c.Path)
 	}
-	if err == nil {
+	if err == nil && !c.hadOurs {
 		if err := replaceFile(c.Backup(), c.old, c.mode); err != nil {
 			return err
 		}
@@ -119,6 +120,8 @@ func prepare(kind, ngmux string) (*Change, error) {
 	c := &Change{Path: configPath(kind, os.Getenv, home), Events: events[kind], mode: 0o600}
 	if real, err := filepath.EvalSymlinks(c.Path); err == nil {
 		c.Path = real
+	} else if _, err := os.Lstat(c.Path); err == nil {
+		return nil, fmt.Errorf("%s is a link to a file that is not there", c.Path)
 	}
 	c.old, err = os.ReadFile(c.Path)
 	switch {
@@ -141,10 +144,11 @@ func prepare(kind, ngmux string) (*Change, error) {
 	return c, nil
 }
 
-// ours matches the commands Install writes, wherever ngmux was then and
-// whatever its file was called (ngmux.exe, ngmux-dev).
+// ours matches the commands Install writes, whole, wherever ngmux was then and
+// whatever its file was called. A longer command that also runs ngmux is the
+// user's.
 func ours(kind, what string) *regexp.Regexp {
-	return regexp.MustCompile(`ngmux[^/\\" ]*"? agent ` + what + ` ` + kind + `$`)
+	return regexp.MustCompile("^(\"[^\"]+\"|[^\\s\"'|&;<>()$`]+) agent " + what + " " + kind + "$")
 }
 
 type handler struct {
@@ -177,7 +181,7 @@ func (c *Change) edit(kind, ngmux string) error {
 	hasLine := false
 	if kind == Claude {
 		var line handler
-		if raw, ok := root.get("statusLine"); ok {
+		if raw, ok := root.get("statusLine"); ok && string(raw) != "null" {
 			if json.Unmarshal(raw, &line) == nil && ours(kind, "statusline").MatchString(line.Command) {
 				root.del("statusLine")
 				removed, c.Statusline = true, true
@@ -187,6 +191,7 @@ func (c *Change) edit(kind, ngmux string) error {
 		}
 	}
 
+	c.hadOurs = removed
 	if ngmux == "" {
 		if !removed {
 			c.new = c.old
@@ -289,21 +294,27 @@ type member struct {
 	val json.RawMessage
 }
 
-func (o object) get(key string) (json.RawMessage, bool) {
-	for _, m := range o {
-		if m.key == key {
-			return m.val, true
+// index is where key is, or -1. Of a repeated key the last one counts, as it
+// does for the agents.
+func (o object) index(key string) int {
+	for i := len(o) - 1; i >= 0; i-- {
+		if o[i].key == key {
+			return i
 		}
+	}
+	return -1
+}
+
+func (o object) get(key string) (json.RawMessage, bool) {
+	if i := o.index(key); i >= 0 {
+		return o[i].val, true
 	}
 	return nil, false
 }
 
 func (o *object) del(key string) {
-	for i, m := range *o {
-		if m.key == key {
-			*o = append((*o)[:i:i], (*o)[i+1:]...)
-			return
-		}
+	if i := o.index(key); i >= 0 {
+		*o = append((*o)[:i:i], (*o)[i+1:]...)
 	}
 }
 
@@ -313,11 +324,9 @@ func (o *object) set(key string, v any) {
 	if err != nil {
 		panic("agenthook: " + err.Error()) // only our own types get here
 	}
-	for i := range *o {
-		if (*o)[i].key == key {
-			(*o)[i].val = raw
-			return
-		}
+	if i := o.index(key); i >= 0 {
+		(*o)[i].val = raw
+		return
 	}
 	*o = append(*o, member{key, raw})
 }

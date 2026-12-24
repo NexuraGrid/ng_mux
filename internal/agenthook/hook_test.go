@@ -8,6 +8,29 @@ import (
 	"unicode/utf8"
 )
 
+func noEnv(string) string { return "" }
+
+// Agents found in the environment of real hooks, top level and nested.
+func TestReportNested(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind string
+		env        map[string]string
+		want       string
+	}{
+		{"codex", Codex, nil, "--kind codex --session s1 --state working"},
+		{"codex in claude", Codex, map[string]string{"CLAUDECODE": "1", "CLAUDE_PID": "7"}, ""},
+		{"codex in codex", Codex, map[string]string{"CODEX_THREAD_ID": "s0"}, ""},
+		{"claude", Claude, map[string]string{"CLAUDECODE": "1", "CLAUDE_PID": "7"}, "--kind claude --session s1 --pid 7 --state working"},
+		{"claude in codex", Claude, map[string]string{"CLAUDECODE": "1", "CLAUDE_PID": "7", "CODEX_THREAD_ID": "s0"}, ""},
+	} {
+		in := `{"session_id":"s1","hook_event_name":"UserPromptSubmit"}`
+		got := strings.Join(Report(tc.kind, []byte(in), func(k string) string { return tc.env[k] }), " ")
+		if got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestReport(t *testing.T) {
 	const s = `"session_id":"s1",`
 	for _, tc := range []struct{ name, in, want string }{
@@ -31,7 +54,7 @@ func TestReport(t *testing.T) {
 		if tc.want != "" {
 			want = "--kind claude --session s1 " + tc.want
 		}
-		if got := strings.Join(Report(Claude, []byte(tc.in)), " "); got != want {
+		if got := strings.Join(Report(Claude, []byte(tc.in), noEnv), " "); got != want {
 			t.Errorf("%s: got %q, want %q", tc.name, got, want)
 		}
 	}
@@ -39,7 +62,7 @@ func TestReport(t *testing.T) {
 
 func TestReportClipsMessage(t *testing.T) {
 	long := strings.Repeat("ñ", maxMessage)
-	args := Report(Claude, []byte(`{"hook_event_name":"Stop","last_assistant_message":"a`+long+`"}`))
+	args := Report(Claude, []byte(`{"hook_event_name":"Stop","last_assistant_message":"a`+long+`"}`), noEnv)
 	msg := args[len(args)-1]
 	if len(msg) > maxMessage || len(msg) < maxMessage-4 || !utf8.ValidString(msg) {
 		t.Fatalf("message of %d bytes, valid %v", len(msg), utf8.ValidString(msg))
@@ -79,7 +102,7 @@ func TestCodexUsage(t *testing.T) {
 			t.Fatal(err)
 		}
 		in := `{"hook_event_name":"Stop","transcript_path":"` + filepath.ToSlash(path) + `"}`
-		if got, want := strings.Join(Report(Codex, []byte(in)), " "), "--kind codex "+tc.want; got != want {
+		if got, want := strings.Join(Report(Codex, []byte(in), noEnv), " "), "--kind codex "+tc.want; got != want {
 			t.Errorf("%s: got %q, want %q", tc.name, got, want)
 		}
 	}

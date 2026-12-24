@@ -316,8 +316,10 @@ Good to know:
   agent stays `working` until its next turn ends.
 - No agent says when its permission prompt was answered, so `Enter`, `y` or a
   digit typed in a blocked pane counts as the answer.
-- An agent that is killed cannot say goodbye. `ngmux agent report --state exited`
-  in its pane clears it.
+- Agents started by another agent (`codex exec` run by Claude Code, say) are not
+  listed: the pane shows the one you talk to.
+- An agent that is killed cannot say goodbye, so it stays listed until another
+  one starts in that pane. `ngmux agent report --state exited` clears it.
 - Any other program can report too: every pane has its id in `NGMUX_PANE`, and
   `ngmux agent report --kind mytool --state working` is all it takes.
 
