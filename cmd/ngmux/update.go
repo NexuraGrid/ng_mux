@@ -108,6 +108,7 @@ func selfUpdate(out io.Writer, force bool) error {
 	}
 	fmt.Fprintf(out, "updated to %s\n", rel.TagName)
 	fmt.Fprintln(out, "a server that is already running stays on the old version until you run `ngmux kill-server` (this closes every session)")
+	agentHint(out)
 	return nil
 }
 

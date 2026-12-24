@@ -150,3 +150,8 @@ if ($profileHijacksPath) {
 }
 Write-Host ""
 Write-Host "Full path, always works:  $dest"
+
+# Say how to connect the coding agents, if there are any. Older versions lack
+# the command.
+try { & $dest agent hint 2>$null | Out-Host } catch { }
+$global:LASTEXITCODE = 0

@@ -108,3 +108,7 @@ case ":$PATH:" in
 		fi
 		;;
 esac
+
+# --- coding agents -----------------------------------------------------------
+# Says how to connect them, if there are any. Older versions lack the command.
+"$INSTALL_DIR/$BIN" agent hint 2>/dev/null || true

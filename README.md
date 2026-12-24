@@ -281,6 +281,9 @@ ngmux agent install claude   # shows the change and asks first
 ngmux agent install codex    # then open codex and trust them with /hooks
 ```
 
+The installer and `ngmux update` remind you of these commands when they find an
+agent that is not connected yet.
+
 Sessions of that agent started afterwards inside a pane show up by themselves.
 The tab of a window carries the most urgent state of its agents:
 
