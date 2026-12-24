@@ -1,7 +1,7 @@
 # Proposal: agent mode for ngmux
 
 Status: proposal, no product code. Written 2026-12-23, revised 2026-12-24 with the phase 0 results (`odd/tasks/agent-signals.md`).
-When a phase starts, it gets its own `odd/tasks/<feature>.md`.
+When a phase starts, it gets its own `odd/tasks/<feature>.md`. Next: phase 1, planned in `odd/tasks/agent-see.md`.
 
 ## Idea
 
