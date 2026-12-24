@@ -139,8 +139,17 @@ type Turn struct {
 	event string
 }
 
-// typedLine is what the daemon types into an idle agent.
-var typedLine = regexp.MustCompile(`^\s*ngmux: [^\n]*#(\d+)`)
+// typedLine is what the daemon types into an idle agent, and nothing else: the
+// user may well write "ngmux: fix issue #4".
+var typedLine = regexp.MustCompile(`^\s*ngmux: (?:work on task|read message|read the answer of \S+ to task) #(\d+)(?: from \S+)?\s*$`)
+
+// Fail makes the end of a turn one that left the work undone.
+func (t *Turn) Fail(reason string) {
+	t.Args = []string{t.Args[0], t.Args[1], "--on", "failure", "--reason", reason}
+}
+
+// NoQuota is why an agent out of quota stops.
+const NoQuota = "it ran out of quota"
 
 // ReadTurn returns the turn a hook's input tells of, nil for none.
 func ReadTurn(kind string, input []byte, getenv func(string) string) *Turn {
@@ -172,7 +181,7 @@ func ReadTurn(kind string, input []byte, getenv func(string) string) *Turn {
 		t.Ends = true
 		reason := "it stopped with an error"
 		if ev.Error == "rate_limit" {
-			reason = "it ran out of quota"
+			reason = NoQuota
 		}
 		add("--on", "failure", "--reason", reason)
 	case "Interrupt":

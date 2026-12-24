@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -57,9 +58,11 @@ type task struct {
 	state            taskState
 	changed          time.Time
 	hops             int
-	// session is the one of the agent that works on it. Another one there knows
-	// nothing of the task.
-	session string
+	// session is the one of the agent that works on it, and fromSession the one
+	// that gave it. Another one in the same pane knows nothing of the task.
+	session, fromSession string
+	// toKind is what program it was given to.
+	toKind string
 	// parent is the task the sender was working on.
 	parent *task
 	// owed is whether the sender still has to be told how it ended.
@@ -78,19 +81,33 @@ func (t *task) noun() string {
 // mail is the part of an agent that has to do with tasks. Guarded by
 // Server.agentMu.
 type mail struct {
-	accepts bool  // the user lets other agents give it work
-	current *task // what it works on, nil for nothing or for the user
-	hops    int   // those of what started its turn, 0 for the user
-	nudge   int   // id of the task a line was typed for, until its prompt comes
+	accepts bool // the user lets other agents give it work
+	// doing is what it works on, the last one now. The others wait for tasks it
+	// gave away in turn: meanwhile it takes more, or two agents that need each
+	// other would wait forever.
+	doing []*task
+	hops  int // those of what started its turn, 0 for the user
+	nudge int // id of the task a line was typed for, until its prompt comes
+}
+
+// current is the task it works on, nil for none or for the user.
+func (m *mail) current() *task {
+	if len(m.doing) == 0 {
+		return nil
+	}
+	return m.doing[len(m.doing)-1]
+}
+
+// put takes t off what the agent works on.
+func (m *mail) put(t *task) {
+	m.doing = slices.DeleteFunc(m.doing, func(o *task) bool { return o == t })
 }
 
 // end closes a task. Caller holds agentMu.
 func (t *task) end(state taskState, answer string) {
 	t.state, t.answer, t.changed = state, answer, time.Now()
 	t.owed = t.wantsAnswer && t.from != nil
-	if t.to.current == t {
-		t.to.current = nil
-	}
+	t.to.put(t)
 }
 
 // taskByID returns the task, or nil. Caller holds agentMu.
@@ -103,30 +120,39 @@ func (s *Server) taskByID(id int) *task {
 	return nil
 }
 
-// nextMail is what a should get next: answers first, then work if the user
-// allows it and it has none. Caller holds agentMu.
-func (s *Server) nextMail(a *agent) *task {
-	for _, t := range s.tasks {
-		if t.owed && t.from == a {
-			return t
-		}
+// canGet reports whether t can go to a now: the end of a task it gave away, or
+// a task for it if the user allows that. Caller holds agentMu.
+func (s *Server) canGet(a *agent, t *task) bool {
+	if t.owed && t.from == a {
+		// It belongs to the turn of the task it is part of.
+		return t.parent == a.current() || !slices.Contains(a.doing, t.parent)
 	}
-	if !a.accepts || a.current != nil {
-		return nil
-	}
-	for _, t := range s.tasks {
-		if t.state == taskWaiting && t.to == a {
-			return t
-		}
-	}
-	return nil
+	return t.state == taskWaiting && t.to == a && a.accepts && (len(a.doing) == 0 || s.awaits(a))
 }
 
-// awaits reports whether a gave tasks away while working on its own and has not
-// been told how they ended. Caller holds agentMu.
-func (s *Server) awaits(a *agent) bool {
+// nextMail is what a should get next: first how its own tasks ended. Caller
+// holds agentMu.
+func (s *Server) nextMail(a *agent) *task {
+	var next *task
 	for _, t := range s.tasks {
-		if t.from == a && t.parent == a.current && t.wantsAnswer && (!t.over() || t.owed) {
+		if s.canGet(a, t) {
+			if t.owed {
+				return t
+			}
+			if next == nil {
+				next = t
+			}
+		}
+	}
+	return next
+}
+
+// awaits reports whether a gave away part of the task it works on and has not
+// been told how that ended. Caller holds agentMu.
+func (s *Server) awaits(a *agent) bool {
+	cur := a.current()
+	for _, t := range s.tasks {
+		if cur != nil && t.from == a && t.parent == cur && t.wantsAnswer && (!t.over() || t.owed) {
 			return true
 		}
 	}
@@ -157,7 +183,8 @@ func (s *Server) deliver(a *agent, session string, t *task) string {
 		t.end(taskDone, "")
 		return fmt.Sprintf("ngmux: message #%d from %s. %s No answer is sent back.\n\n%s", t.id, who, allowed, t.text)
 	}
-	t.state, t.session, a.current = taskWorking, session, t
+	t.state, t.session = taskWorking, session
+	a.doing = append(a.doing, t)
 	return fmt.Sprintf("ngmux: task #%d from %s. %s Your final answer is sent back by itself, so make it complete.\n\n%s", t.id, who, allowed, t.text)
 }
 
@@ -205,7 +232,8 @@ func (s *Server) agentAsk(args []string, wantsAnswer bool) (string, error) {
 		}
 		if err := s.withPane(uid, func(p *pane) error {
 			if a := p.agent; a != nil && a.state != agentExited {
-				t.from, t.fromName, t.parent, t.hops = a, a.name, a.current, a.hops+1
+				t.from, t.fromName, t.fromSession = a, a.name, a.session
+				t.parent, t.hops = a.current(), a.hops+1
 			}
 			return nil
 		}); err != nil {
@@ -213,7 +241,9 @@ func (s *Server) agentAsk(args []string, wantsAnswer bool) (string, error) {
 		}
 	}
 	var state agentState
-	if err := s.withAgent(rest[0], func(_ *session, _ int, p *pane) { t.to, state = p.agent, p.agent.state }); err != nil {
+	if err := s.withAgent(rest[0], func(_ *session, _ int, p *pane) {
+		t.to, t.toKind, state = p.agent, p.agent.kind, p.agent.state
+	}); err != nil {
 		return "", err
 	}
 	waiting := 0
@@ -356,17 +386,17 @@ func (s *Server) agentTurn(args []string) (string, error) {
 		}
 		id, _ := strconv.Atoi(flags["id"])
 		t := s.taskByID(id)
-		if t != nil && (t.owed && t.from == a || t.state == taskWaiting && t.to == a && a.accepts && a.current == nil) {
+		if t != nil && s.canGet(a, t) {
 			return s.deliver(a, flags["session"], t), nil
 		}
 		return fmt.Sprintf("ngmux: #%d is not there any more. There is nothing to do.", id), nil
 	case "stop":
-		if a.current != nil && !s.awaits(a) {
+		if cur := a.current(); cur != nil && !s.awaits(a) {
 			answer := strings.TrimSpace(printable(flags["message"]))
 			if answer == "" {
 				answer = "(it ended its turn without saying anything)"
 			}
-			a.current.end(taskDone, clipText(answer, "'ngmux agent read "+a.name+" --last' may have more"))
+			cur.end(taskDone, clipText(answer, "'ngmux agent read "+a.name+" --last' may have more"))
 		}
 		// After a turn that a hook prolonged comes a typed line instead: agents
 		// cap how often in a row a hook may do that.
@@ -378,13 +408,13 @@ func (s *Server) agentTurn(args []string) (string, error) {
 		}
 		return "", nil
 	case "interrupt":
-		if a.current != nil {
-			a.current.end(taskFailed, "the user interrupted it")
+		if cur := a.current(); cur != nil {
+			cur.end(taskFailed, "the user interrupted it")
 		}
 		return "", nil
 	case "failure":
-		if a.current != nil {
-			a.current.end(taskFailed, printable(flags["reason"]))
+		if cur := a.current(); cur != nil {
+			cur.end(taskFailed, printable(flags["reason"]))
 		}
 		return "", nil
 	}
@@ -398,26 +428,39 @@ func (s *Server) pumpMail() {
 		return
 	}
 	type status struct {
-		session string
-		exited  bool
+		session, kind string
+		exited        bool
+		idle          time.Duration // 0 if it is not
 	}
 	live := make(map[*agent]status)
 	s.eachPane(func(_ *session, _, _ int, p *pane) bool {
 		if a := p.agent; a != nil {
-			live[a] = status{a.session, a.state == agentExited}
+			st := status{session: a.session, kind: a.kind, exited: a.state == agentExited}
+			if a.state == agentIdle {
+				st.idle = time.Since(a.since)
+			}
+			live[a] = st
 		}
 		return true
 	})
 	for _, t := range s.tasks {
 		st, ok := live[t.to]
 		switch {
-		case t.state == taskWaiting && !ok, t.state == taskWorking && (!ok || st.exited):
+		case t.over():
+		case !ok || st.exited:
 			t.end(taskFailed, "the agent ended")
+		case t.toKind != "" && st.kind != t.toKind:
+			t.end(taskFailed, "another agent took its place")
 		case t.state == taskWorking && st.session != t.session:
 			t.end(taskFailed, "the agent started another session")
+		case t.state == taskWorking && st.idle > s.mailTimes.submit && t.to.current() == t && !s.awaits(t.to):
+			// The end of its turn would have ended the task: what the hook had
+			// to say never got to the agent.
+			t.state = taskWaiting
+			t.to.put(t)
 		}
-		if _, ok := live[t.from]; t.owed && !ok {
-			t.owed = false // nobody left to tell
+		if st, ok := live[t.from]; t.owed && (!ok || st.exited || st.session != t.fromSession) {
+			t.owed = false // nobody left who knows of it
 		}
 	}
 
@@ -489,11 +532,14 @@ func (s *Server) submitNudge(p *pane, a *agent, id int) {
 // left in the input box must not be sent along with a line of ngmux. Caller
 // holds the session's mu.
 func (a *agent) typed(data []byte) {
-	// The keys that answer a permission prompt leave nothing behind, and a
-	// terminal reports by itself that it got or lost the focus.
-	if a.state != agentBlocked && string(data) != "\x1b[I" && string(data) != "\x1b[O" {
-		a.draft = true
+	switch string(data) {
+	case "\x1b[I", "\x1b[O":
+		return // the terminal got or lost the focus
 	}
+	if a.state == agentBlocked && (len(data) == 0 || data[0] < ' ' || len(data) == 1 && strings.Contains("0123456789yYnN", string(data))) {
+		return // an answer to the permission prompt leaves nothing behind
+	}
+	a.draft = true
 }
 
 func (s *Server) taskInfo(t *task) protocol.TaskInfo {

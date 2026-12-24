@@ -138,8 +138,8 @@ func agentHook(ep ipc.Endpoint, sub, kind string, in io.Reader, out io.Writer, p
 		turn := agenthook.ReadTurn(kind, input, os.Getenv)
 		if turn != nil && turn.Ends {
 			i := slices.Index(report, "--state")
-			if i >= 0 && report[i+1] == "limited" && !slices.Contains(turn.Args, "--again") {
-				turn.Args = append(turn.Args, "--again") // it cannot take more
+			if i >= 0 && report[i+1] == "limited" {
+				turn.Fail(agenthook.NoQuota)
 			}
 			if text := query("turn", turn.Args); text != "" {
 				answer <- turn.Output(text)

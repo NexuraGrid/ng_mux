@@ -213,11 +213,16 @@ func TestTaskFails(t *testing.T) {
 	}{
 		{"interrupted", "interrupted", func(srv *Server, b *fakePane) { turn(t, srv, b, "b", "--on interrupt") }},
 		{"quota", "ran out", func(srv *Server, b *fakePane) { turn(t, srv, b, "b", "--on failure --reason 'it ran out of quota'") }},
+		{"replaced", "took its place", func(srv *Server, b *fakePane) {
+			report(t, srv, b, "--kind codex --session s-c --state idle")
+		}},
 		{"exited", "ended", func(srv *Server, b *fakePane) { report(t, srv, b, "--session s-b --state exited") }},
 		{"cleared", "another session", func(srv *Server, b *fakePane) { report(t, srv, b, "--session s-c --state idle") }},
 		{"closed", "ended", func(srv *Server, b *fakePane) {
+			// Noticed with nobody attached and nothing else happening.
 			exec(t, srv, "kill-window -t 0:1")
-			exec(t, srv, "agent list")
+			srv.lastSweep = time.Time{}
+			srv.tick()
 		}},
 		{"cancelled", "cancelled", func(srv *Server, b *fakePane) { exec(t, srv, "agent cancel 1") }},
 	} {
@@ -333,5 +338,95 @@ func TestAgentTasksOption(t *testing.T) {
 	report(t, srv, ff.last(), "--kind claude --session s-a --state idle")
 	if !oneAgent(t, srv).Accepts {
 		t.Fatal("set agent-tasks on does not reach a new agent")
+	}
+}
+
+// Agents that need each other must not wait for each other forever.
+func TestTasksInACircle(t *testing.T) {
+	// b asks back whoever gave it the task.
+	srv, a, b := twoAgents(t)
+	allow(t, srv, "a", "on")
+	exec(t, srv, "agent ask a --text big")
+	turn(t, srv, a, "a", "--on prompt --id 1")
+	ask(t, srv, a, "b", "half")
+	turn(t, srv, a, "a", "--on stop --message 'waiting for b'")
+	turn(t, srv, b, "b", "--on prompt --id 2")
+	ask(t, srv, b, "a", "which half?")
+	turn(t, srv, b, "b", "--on stop --message 'waiting for a'")
+	wantText(t, turn(t, srv, a, "a", "--on prompt --id 3"), "which half?")
+	turn(t, srv, a, "a", "--on stop --message left")
+	wantText(t, turn(t, srv, b, "b", "--on prompt --id 3"), "left")
+	turn(t, srv, b, "b", "--on stop --message 'left half done'")
+	wantText(t, turn(t, srv, a, "a", "--on prompt --id 2"), "left half done")
+	turn(t, srv, a, "a", "--on stop --message 'all done'")
+	for id, answer := range map[int]string{1: "all done", 2: "left half done", 3: "left"} {
+		wantTask(t, srv, id, "done", answer)
+	}
+
+	// Two tasks of their own, each in need of the other agent. The answer to the
+	// first one comes while a is on b's, and waits for its turn.
+	srv, a, b = twoAgents(t)
+	allow(t, srv, "a", "on")
+	exec(t, srv, "agent ask a --text A")
+	exec(t, srv, "agent ask b --text B")
+	turn(t, srv, a, "a", "--on prompt --id 1")
+	turn(t, srv, b, "b", "--on prompt --id 2")
+	ask(t, srv, a, "b", "A2")
+	ask(t, srv, b, "a", "B2")
+	wantText(t, turn(t, srv, a, "a", "--on stop"), "B2")
+	wantText(t, turn(t, srv, b, "b", "--on stop"), "A2")
+	wantText(t, turn(t, srv, b, "b", "--on stop --message A2-done"))
+	wantText(t, turn(t, srv, a, "a", "--on stop --message B2-done"), "A2-done")
+	turn(t, srv, a, "a", "--on stop --message A-done")
+	wantText(t, turn(t, srv, b, "b", "--on prompt --id 4"), "B2-done")
+	turn(t, srv, b, "b", "--on stop --message B-done")
+	for id, answer := range map[int]string{1: "A-done", 2: "B-done", 3: "A2-done", 4: "B2-done"} {
+		wantTask(t, srv, id, "done", answer)
+	}
+}
+
+func TestWaitingTaskOfAnAgentThatEnds(t *testing.T) {
+	srv, a, b := twoAgents(t)
+	report(t, srv, b, "--session s-b --state working")
+	ask(t, srv, a, "b", "x")
+	report(t, srv, b, "--session s-b --state exited")
+	wantTask(t, srv, 1, "failed", "ended")
+	report(t, srv, b, "--kind claude --session s-c --state idle")
+	wantUntouched(t, b, "the next session")
+	wantText(t, turn(t, srv, a, "a", "--on stop"), "did not finish")
+}
+
+// The answer is for the session that asked, not for the next one in its pane.
+func TestAnswerToASessionThatIsGone(t *testing.T) {
+	srv, a, b := twoAgents(t)
+	ask(t, srv, a, "b", "x")
+	turn(t, srv, b, "b", "--on prompt --id 1")
+	report(t, srv, a, "--kind codex --session s-new --state idle")
+	turn(t, srv, b, "b", "--on stop --message fine")
+	wantUntouched(t, a, "another session")
+	wantTask(t, srv, 1, "done", "fine")
+}
+
+// The daemon gave the task to a hook that had no time left to pass it on.
+func TestTaskLostOnTheWay(t *testing.T) {
+	srv, a, b := twoAgents(t)
+	report(t, srv, b, "--session s-b --state working")
+	ask(t, srv, a, "b", "x")
+	wantText(t, turn(t, srv, b, "b", "--on stop"), "task #1")
+	srv.agentMu.Lock()
+	srv.mailTimes.submit = time.Millisecond
+	srv.agentMu.Unlock()
+	report(t, srv, b, "--session s-b --state idle")
+	time.Sleep(5 * time.Millisecond)
+	srv.sweepAgents()
+	wantTyped(t, b, "ngmux: work on task #1 from a\r")
+}
+
+func TestTextTypedWhileBlocked(t *testing.T) {
+	for keys, want := range map[string]bool{"y": false, "\r": false, "2": false, "\x1b[B": false, "h": true, "half": true} {
+		a := &agent{state: agentBlocked}
+		if a.typed([]byte(keys)); a.draft != want {
+			t.Errorf("%q: draft = %v", keys, a.draft)
+		}
 	}
 }

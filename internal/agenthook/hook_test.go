@@ -117,6 +117,8 @@ func TestReadTurn(t *testing.T) {
 		{"compaction", Claude, `{"hook_event_name":"SessionStart","session_id":"s","source":"compact"}`, ""},
 		{"user's prompt", Codex, `{"hook_event_name":"UserPromptSubmit","session_id":"s","prompt":"fix #4\nngmux: #5"}`, "--session s --on prompt"},
 		{"typed line", Codex, `{"hook_event_name":"UserPromptSubmit","session_id":"s","prompt":"ngmux: work on task #12 from api"}`, "--session s --on prompt --id 12"},
+		{"user's prompt on ngmux", Codex, `{"hook_event_name":"UserPromptSubmit","session_id":"s","prompt":"ngmux: please fix issue #45"}`, "--session s --on prompt"},
+		{"typed answer", Codex, `{"hook_event_name":"UserPromptSubmit","session_id":"s","prompt":"ngmux: read the answer of b to task #1"}`, "--session s --on prompt --id 1"},
 		{"stop", Claude, `{"hook_event_name":"Stop","session_id":"s","last_assistant_message":"ok"}`, "--session s --on stop --message ok"},
 		{"stop again", Codex, `{"hook_event_name":"Stop","session_id":"s","last_assistant_message":"ok","stop_hook_active":true}`, "--session s --on stop --message ok --again"},
 		{"interrupt", Claude, `{"hook_event_name":"Interrupt","session_id":"s"}`, "--session s --on interrupt"},
@@ -142,6 +144,10 @@ func TestTurnOutput(t *testing.T) {
 	stop := ReadTurn(Claude, []byte(`{"hook_event_name":"Stop","session_id":"s"}`), noEnv)
 	if got := string(stop.Output("a \"b\"")); got != `{"decision":"block","reason":"a \"b\""}` {
 		t.Errorf("stop: %s", got)
+	}
+	stop.Fail(NoQuota)
+	if got := strings.Join(stop.Args, " "); got != "--session s --on failure --reason it ran out of quota" {
+		t.Errorf("no quota: %s", got)
 	}
 	prompt := ReadTurn(Claude, []byte(`{"hook_event_name":"UserPromptSubmit","session_id":"s"}`), noEnv)
 	if got := string(prompt.Output("a")); got != `{"hookSpecificOutput":{"additionalContext":"a","hookEventName":"UserPromptSubmit"}}` {

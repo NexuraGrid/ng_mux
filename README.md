@@ -317,7 +317,8 @@ ngmux agent cancel 3
 
 **You decide who takes work.** An agent gets nothing from others until you press
 `t` on it in the `Ctrl-b a` panel, or `set agent-tasks on` in the config file for
-all of them. No command does it, because agents can run commands.
+all of them. `ngmux` commands cannot do it, since agents run commands. That stops
+mistakes, not a program set on fooling ngmux: it runs as your user.
 
 - A busy agent gets the task when its turn ends. In an idle one ngmux types a
   line such as `ngmux: work on task #3 from claude` and a hook adds the text.
@@ -328,6 +329,8 @@ all of them. No command does it, because agents can run commands.
   instead.
 - An agent keeps its own permissions. Think twice before allowing one that runs
   without asking: it will act on what the others tell it.
+- With the hooks installed, each session starts with a short note that tells the
+  agent its name here and how to ask others.
 - After 20 tasks in a row without a prompt of yours, agents must ask you first.
 - Codex cannot reach ngmux from its sandbox, so it asks you before it gives
   work to others. Receiving and answering need nothing.
@@ -349,8 +352,8 @@ Good to know:
   digit typed in a blocked pane counts as the answer.
 - Agents started by another agent (`codex exec` run by Claude Code, say) are not
   listed: the pane shows the one you talk to.
-- An agent that is killed cannot say goodbye. Claude Code is cleared within a
-  minute; Codex stays listed until another agent starts in that pane, or until
+- An agent that is killed cannot say goodbye. Claude Code is cleared within
+  seconds; Codex stays listed until another agent starts in that pane, or until
   `ngmux agent report --state exited` there.
 - Any other program can report too: every pane has its id in `NGMUX_PANE`, and
   `ngmux agent report --kind mytool --state working` is all it takes.

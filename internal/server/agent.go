@@ -133,6 +133,17 @@ func (p *pane) agentExited() {
 	p.agent.session, p.agent.pid = "", 0
 }
 
+// agentSweep is how often the broadcaster looks for agents that ended without a
+// word.
+const agentSweep = 5 * time.Second
+
+func (s *Server) sweepAgents() {
+	s.agentMu.Lock()
+	defer s.agentMu.Unlock()
+	s.lastSweep = time.Now()
+	s.dropDeadAgents()
+}
+
 // dropDeadAgents notes the end of agents that could not report it: killed, or
 // closed while they were starting. Caller holds agentMu.
 func (s *Server) dropDeadAgents() {
@@ -290,7 +301,7 @@ func checkAgentName(name string) error {
 // other commands these repaint only what they change (see command.quiet).
 func cmdAgent(c *cmdCtx) (string, error) {
 	if len(c.args) == 0 {
-		return "", fmt.Errorf("agent needs a subcommand: list, read, focus, register or report")
+		return "", fmt.Errorf("agent needs a subcommand: list, read, focus, register, report, ask, send, tasks, task, wait or cancel")
 	}
 	args := c.args[1:]
 	switch c.args[0] {
@@ -514,7 +525,7 @@ func (s *Server) agentReport(args []string) error {
 // it is printed to. An agent's answer can hold anything it read.
 func printable(s string) string {
 	return strings.Map(func(r rune) rune {
-		if r != '\n' && r != '\t' && unicode.IsControl(r) {
+		if r != '\n' && r != '\t' && unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
 			return -1
 		}
 		return r
@@ -547,8 +558,8 @@ func (s *Server) agentInfos() []protocol.AgentInfo {
 			info.Usage = &usage
 		}
 		info.Accepts, info.Waiting = a.accepts, waiting[a]
-		if a.current != nil {
-			info.Task = a.current.id
+		if cur := a.current(); cur != nil {
+			info.Task = cur.id
 		}
 		infos = append(infos, info)
 		return true
