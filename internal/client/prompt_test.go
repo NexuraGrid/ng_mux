@@ -73,7 +73,7 @@ func runInput(t *testing.T, km keymap, keys string) []string {
 	pal := theme.Dark()
 	var overlay atomic.Bool
 	go func() {
-		forwardInput(ir, &lockedWriter{w: io.Discard}, term, protocol.NewConn(cli), km, &pal, 10*time.Millisecond, &overlay)
+		forwardInput(ir, &lockedWriter{w: io.Discard}, term, protocol.NewConn(cli), km, &pal, 10*time.Millisecond, &overlay, nil)
 		cli.Close()
 	}()
 

@@ -191,6 +191,7 @@ Prefix is **Ctrl-b** (same as tmux).
 | `Ctrl-b $`      | rename session (asks for the name) |
 | `Ctrl-b (` / `)`| previous / next session    |
 | `Ctrl-b m`      | session cheat-sheet (new / attach / list) |
+| `Ctrl-b a`      | coding agents: state, and jump to one (see [Coding agents](#coding-agents)) |
 | `Ctrl-b [`      | enter copy-mode (scrollback) |
 | `Ctrl-b ]`      | paste the paste buffer     |
 | `Ctrl-b :`      | command prompt             |
@@ -269,6 +270,59 @@ with your terminal's shortcut.
 
 To pull a pane back in from another window, `Ctrl-b : join-pane -s N` (add `-h`
 for a left/right split); it is the inverse of `Ctrl-b !`.
+
+### Coding agents
+
+Run Claude Code or Codex in several panes and see from anywhere which one is
+working and which one waits for you. Install the hooks once per agent:
+
+```sh
+ngmux agent install claude   # shows the change and asks first
+ngmux agent install codex    # then open codex and trust them with /hooks
+```
+
+Sessions of that agent started afterwards inside a pane show up by themselves.
+The tab of a window carries the most urgent state of its agents:
+
+| Mark | State | Meaning |
+|------|-------|---------|
+| `!`  | blocked | waits for you: a permission or a question. A hidden window also takes the alert colour |
+| `%`  | limited | out of quota |
+| `*`  | working | a turn is running |
+| `-`  | idle | the turn is over |
+| `?`  | unknown | registered, nothing heard yet |
+
+`Ctrl-b a` lists the agents of every session: arrows or `j` / `k` and `Enter`, or
+the number, go to its pane. From a shell or a script:
+
+```sh
+ngmux agent list                  # add --json for a script
+ngmux agent read claude           # the last lines of its pane
+ngmux agent read claude --last    # its answer at the end of its last turn
+ngmux agent register api --role backend   # inside a pane: give it a name
+```
+
+Good to know:
+
+- The hooks go in `~/.claude/settings.json` or `~/.codex/hooks.json`
+  (`CLAUDE_CONFIG_DIR` and `CODEX_HOME` are honoured). Your own settings stay, a
+  copy is left next to the file, and `ngmux agent uninstall claude|codex` removes
+  only what ngmux added. Uninstall before deleting ngmux, or the agent will
+  complain about a missing command.
+- Quota used comes from Claude Code's status line, on subscription plans only,
+  and from Codex's session file at the end of each turn. If you already have a
+  status line in Claude Code it is left alone and usage shows as `?`.
+- Claude Code reports an interrupted turn since 2.1.335; with an older one the
+  agent stays `working` until its next turn ends.
+- No agent says when its permission prompt was answered, so `Enter`, `y` or a
+  digit typed in a blocked pane counts as the answer.
+- Agents started by another agent (`codex exec` run by Claude Code, say) are not
+  listed: the pane shows the one you talk to.
+- An agent that is killed cannot say goodbye. Claude Code is cleared within a
+  minute; Codex stays listed until another agent starts in that pane, or until
+  `ngmux agent report --state exited` there.
+- Any other program can report too: every pane has its id in `NGMUX_PANE`, and
+  `ngmux agent report --kind mytool --state working` is all it takes.
 
 ### Config file
 

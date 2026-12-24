@@ -140,7 +140,9 @@ func newSession(name string, cols, rows int, opts sessionOpts, onEmpty func(stri
 		p, err := newPane(id, cols, rows, shell, histLimit)
 		if p != nil {
 			p.onOutput = s.paneOutput
-			p.uid = paneUID.Add(1)
+			if p.uid == 0 { // a fake: startPane numbers its own
+				p.uid = paneUID.Add(1)
+			}
 			if s.cellW > 0 && s.cellH > 0 {
 				p.cellW, p.cellH = s.cellW, s.cellH
 				_ = p.pt.Resize(cols, rows, cols*p.cellW, rows*p.cellH)
@@ -433,6 +435,9 @@ func (s *session) routeInput(data []byte) (p *pane, inCopy bool, yanked string, 
 		p = w.panes[w.active]
 	}
 	if p == nil || p.copy == nil {
+		if p != nil && p.agent != nil && p.agent.answered(data) {
+			s.needsRepaint = true
+		}
 		return p, false, "", data
 	}
 	yanked, rest = p.copyKeys(data)

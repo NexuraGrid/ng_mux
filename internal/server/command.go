@@ -23,6 +23,10 @@ func (s *Server) execCommand(cl *client, line string) (string, error) {
 		return "", fmt.Errorf("unknown command %q", args[0])
 	}
 
+	if cmd.quiet {
+		return cmd.run(&cmdCtx{srv: s, cl: cl, pane: -1, args: args[1:]})
+	}
+
 	targetSpec, rest := takeFlagValue(args[1:], "-t")
 	sess, paneIdx := s.resolveTarget(cl, targetSpec)
 	if sess == nil {
