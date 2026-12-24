@@ -20,12 +20,17 @@ Branch: `feat/agent-new`, from main `f704ca6`. Delivery: ask-on-risk. Tests: `go
 
 | ID | Specs | Route | Status |
 |----|-------|-------|--------|
-| T1 Worktree package | S5 | inline | open |
-| T2 Daemon: `agent new`, `agent places`, folders | S1, S3, S6, S7 | inline | open |
-| T3 Command and launcher | S1, S4, S6, S9 | inline | open |
-| T4 Form in the panel | S2, S3, S7 | inline | open |
-| T5 Agents know each other, README, live check | S8 | inline | open |
+| T1 Worktree package | S5 | inline | done |
+| T2 Daemon: `agent new`, `agent places`, folders | S1, S3, S6, S7 | inline | done |
+| T3 Command and launcher | S1, S4, S6, S9 | inline | done |
+| T4 Form in the panel | S2, S3, S7 | inline | done |
+| T5 Agents know each other, README, live check | S8 | inline | done |
 
 ## Log
 
 - L1 User (2026-12-24), verbatim: "si arranquemos ojo el usuario no sera el que tenga que escribir esas cosas largas me entindes le tendremos que facilitar la vida nosotros vamos entonces en orden  ngmux agent new, con --dir y --worktree, y despues con que los agentes se conozcan entre sí," followed by the list of the assistant's five proposals: worktree per agent, review and close, notifications, quota handoff, competition.
+- L2 Decisions: the client makes the worktree and the daemon only opens the window, so a slow git never blocks the daemon. The pane runs `ngmux agent run SPEC` (base64) so no shell quotes the user's text; it continues an agent stopped with Ctrl-Z and leaves a shell. The folder of an agent comes from its hooks, in a report of its own, because a daemon from before this refuses a report with an unknown option (S9). The folder of a shell pane is known on Linux only.
+- L3 Tests were written with the code, not before it, except for the worktree package.
+- L4 Live, isolated server, Claude Code 2.1.358: two agents in different repositories; one named the other with role and folder when asked, gave it a task, and got the answer. `/clear` keeps the name; the end of the program frees it (found live, fixed with a test).
+- L5 Live, Codex 0.178.0: starts with its text. Not checked: its hooks with this version, because this machine's Codex wanted 13 new or changed hooks trusted, which is the user's decision. Not checked either: Windows and macOS beyond compiling.
+- L6 Risk: item 3 (shared code: hooks, `agent list`, window creation, panel input). Independent verifier.
