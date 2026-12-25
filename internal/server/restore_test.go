@@ -246,9 +246,9 @@ func TestClosedOnPurposeStaysClosed(t *testing.T) {
 
 func TestLastSessionClosed(t *testing.T) {
 	for _, c := range []struct {
-		name   string
-		signal bool
-	}{{"by the user", false}, {"by a shutdown", true}} {
+		name           string
+		signal, during bool
+	}{{"by the user", false, false}, {"by a shutdown", true, false}, {"by a shutdown while it saves", true, true}} {
 		t.Run(c.name, func(t *testing.T) {
 			stateHome(t)
 			srv, _, _ := savingServer(t)
@@ -261,15 +261,23 @@ func TestLastSessionClosed(t *testing.T) {
 				t.Fatal("the server does not know why it ends")
 			}
 			sigs := make(chan os.Signal, 1)
+			signalled := false
+			for c.during && !signalled { // either of the two can come first
+				select {
+				case sigs <- syscall.SIGTERM:
+				default:
+				}
+				signalled = keep.loop(sigs)
+			}
 			keep.close()
 			if srv.store.Exists() {
 				t.Error("a server started now would bring it back")
 			}
-			if c.signal {
+			if c.signal && !c.during {
 				srv.saveTimes.closing = time.Minute
 				sigs <- syscall.SIGTERM
 			}
-			keep.forget(sigs)
+			keep.forget(signalled, sigs)
 			if srv.store.Exists() != c.signal {
 				t.Errorf("saved: %v", srv.store.Exists())
 			}
@@ -462,7 +470,7 @@ func TestShellsThatEndAfterRestoreLoseNothing(t *testing.T) {
 		if all {
 			<-again.done
 			keep.close()
-			keep.forget(nil)
+			keep.forget(false, nil)
 		} else {
 			waitFor(t, func() bool { return len(panesOf(sess)) == 1 }, time.Second)
 			for range 3 {
@@ -621,7 +629,7 @@ func TestCommandsCloseForGood(t *testing.T) {
 	sigs := make(chan os.Signal, 1)
 	sigs <- syscall.SIGTERM
 	keep.close()
-	keep.forget(sigs)
+	keep.forget(true, sigs)
 	if srv.store.Exists() {
 		t.Error("a session that was killed comes back")
 	}

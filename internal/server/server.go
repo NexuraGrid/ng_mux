@@ -203,7 +203,7 @@ func Run(ep ipc.Endpoint, initCols, initRows int, logger *log.Logger) error {
 	close(srv.closed)
 	srv.shutdownAll()
 	if srv.emptied {
-		keep.forget(sigs)
+		keep.forget(signalled, sigs)
 	}
 	srv.log.Printf("server on %q stopped", ep.Name)
 	return nil

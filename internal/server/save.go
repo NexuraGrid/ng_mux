@@ -216,8 +216,9 @@ func (k *saver) close() {
 }
 
 // forget deletes what was saved, once it is clear that the last session did not
-// end because the machine is going down.
-func (k *saver) forget(sigs <-chan os.Signal) {
+// end because the machine is going down. signalled is whether loop already took
+// the signal that says so.
+func (k *saver) forget(signalled bool, sigs <-chan os.Signal) {
 	if k.srv.store == nil {
 		return
 	}
@@ -225,11 +226,13 @@ func (k *saver) forget(sigs <-chan os.Signal) {
 		k.srv.log.Printf("the restored sessions ended before anyone used them: they stay saved")
 		return
 	}
-	stopping, asked := false, true
+	stopping, asked := signalled, true
 	for _, p := range k.held {
 		asked = asked && p.closing.Load()
 	}
-	if !asked {
+	if asked {
+		stopping = false
+	} else if !stopping {
 		select {
 		case <-sigs:
 			stopping = true
