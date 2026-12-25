@@ -1,6 +1,10 @@
 package vt10x
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 func TestRuneWidth(t *testing.T) {
 	cases := []struct {
@@ -17,6 +21,16 @@ func TestRuneWidth(t *testing.T) {
 		{'あ', 2},     // Hiragana
 		{0x1F600, 2}, // 😀
 		{0x20000, 2}, // CJK Ext B
+		// Emoji outside the main emoji blocks.
+		{'✅', 2}, {'❌', 2}, {'⭐', 2}, {'⚡', 2}, {'⌚', 2}, {'❓', 2},
+		{'🚀', 2}, {'🟢', 2}, {'🀄', 2}, {'🆗', 2}, {'🥇', 2}, {'🪐', 2},
+		// Symbols shown as text unless a variation selector follows.
+		{'✓', 1}, {'✔', 1}, {'❤', 1}, {'⚠', 1}, {'→', 1}, {'─', 1}, {'█', 1},
+		{0x1F5A5, 1}, // desktop computer
+		{0x1F336, 1}, // hot pepper
+		// Around the ends of a range.
+		{0x10FF, 1}, {0x1100, 2}, {0x115F, 2}, {0x1160, 1},
+		{0x2704, 1}, {0x2706, 1}, {0x3FFFD, 2}, {0x3FFFE, 1}, {0x10FFFF, 1},
 	}
 	for _, c := range cases {
 		if got := RuneWidth(c.r); got != c.want {
@@ -86,5 +100,46 @@ func TestNarrowRunesUnaffected(t *testing.T) {
 	}
 	if x := term.Cursor().X; x != 3 {
 		t.Fatalf("cursor X = %d, want 3", x)
+	}
+}
+
+func TestWideRangesAreSortedAndDisjoint(t *testing.T) {
+	// RuneWidth binary-searches the table.
+	last := rune(-1)
+	for _, w := range wideRanges {
+		if w.lo <= last || w.hi < w.lo {
+			t.Fatalf("range %#x-%#x is out of order after %#x", w.lo, w.hi, last)
+		}
+		last = w.hi
+	}
+}
+
+// An app scrolls a table row up by drawing it again one line above and blanking
+// only the cells that held text, counting two columns for the emoji. Counting
+// one here left the first letter of every word behind.
+func TestEmojiRowLeavesNoGhostLetters(t *testing.T) {
+	const text = "| ✅ Sí  | Cada perfil tiene su modelo |"
+	term := New(WithSize(50, 4))
+	var out strings.Builder
+	out.WriteString("\x1b[3;1H" + text + "\x1b[2;1H" + text)
+	col := 1
+	for _, r := range text {
+		w := 1
+		if r == '✅' {
+			w = 2
+		}
+		if r != ' ' {
+			fmt.Fprintf(&out, "\x1b[3;%dH%s", col, strings.Repeat(" ", w))
+		}
+		col += w
+	}
+	if _, err := term.Write([]byte(out.String())); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if got := strings.TrimSpace(string(gridString(term, 2))); got != "" {
+		t.Errorf("the blanked row still shows %q", got)
+	}
+	if got := term.Cell(col-2, 1).Char; got != '|' {
+		t.Errorf("cell(%d,1) = %#U, want the closing '|'", col-2, got)
 	}
 }

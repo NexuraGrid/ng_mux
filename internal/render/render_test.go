@@ -426,3 +426,22 @@ func TestModernStatusBarIsDark(t *testing.T) {
 		}
 	}
 }
+
+// Paint must place what follows an emoji two columns after it: that is how far
+// the real terminal's cursor moves.
+func TestPaintPlacesTextAfterEmoji(t *testing.T) {
+	frame := func(text string) *Frame {
+		term := vterm.New(20, 2, nil)
+		if _, err := term.Write([]byte(text)); err != nil {
+			t.Fatal(err)
+		}
+		s := term.Snapshot()
+		return Compose(20, 3, []PaneView{{Rect: layout.Rect{W: 20, H: 2}, Snap: &s}}, "", DefaultStatusStyle)
+	}
+	for _, emoji := range []string{"✅", "❌", "⭐", "🚀", "🟢"} {
+		out := string(Paint(frame(emoji+" one"), frame(emoji+" two")))
+		if !strings.Contains(out, "\x1b[1;4H") {
+			t.Errorf("%s: the changed word is not drawn at column 4: %q", emoji, out)
+		}
+	}
+}
