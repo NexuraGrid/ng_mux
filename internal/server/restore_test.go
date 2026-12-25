@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"encoding/json"
 	"log"
 	"os"
 	"path/filepath"
@@ -469,15 +470,24 @@ func TestShellsThatEndAfterRestoreLoseNothing(t *testing.T) {
 			}
 			keep.save(true, true)
 		}
-		if _, panes := onDisk(t, again); panes != 2 {
-			t.Errorf("all=%v: %d panes are left", all, panes)
+		if _, panes := onDisk(t, again); all && panes != 2 {
+			t.Errorf("%d panes are left", panes)
 		}
-		if !all { // the user takes it as it is
-			sess.input([]byte("ls\r"))
+		if !all { // what ended is set aside, and nobody has to come for the rest to be saved
+			exec(t, again, "new-window")
+			exec(t, again, "new-window")
 			keep.save(true, false)
-			keep.save(true, false)
-			if _, panes := onDisk(t, again); panes != 1 {
-				t.Errorf("used, it still has %d panes saved", panes)
+			if windows, panes := onDisk(t, again); windows != 3 || panes != 3 {
+				t.Errorf("%d windows and %d panes are saved", windows, panes)
+			}
+			files, _ := filepath.Glob(filepath.Join(os.Getenv("XDG_STATE_HOME"), "ngmux", "*.bad", "sessions.json"))
+			if len(files) != 1 {
+				t.Fatalf("set aside: %v", files)
+			}
+			var st saved.State
+			b, _ := os.ReadFile(files[0])
+			if err := json.Unmarshal(b, &st); err != nil || len(st.Sessions[0].Windows[0].Panes) != 2 {
+				t.Errorf("set aside: %v %s", err, b)
 			}
 		}
 	}

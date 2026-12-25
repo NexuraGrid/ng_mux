@@ -81,7 +81,10 @@ type Server struct {
 	// ends does so by itself: a shell that cannot start, say.
 	restoredPanes []*pane
 	touched       *atomic.Bool
-	saveSoon      chan struct{} // asks the saver not to wait for its next turn
+	// asideKept is whether a copy of what was restored is already set aside.
+	// The restore sets it, then only the saver uses it.
+	asideKept bool
+	saveSoon  chan struct{} // asks the saver not to wait for its next turn
 
 	imgs atomic.Int32  // attached clients whose terminal shows images
 	wake chan struct{} // asks broadcastLoop for a frame before the next tick

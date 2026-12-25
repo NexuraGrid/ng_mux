@@ -32,6 +32,7 @@ func (s *Server) restore(text bool) {
 			return
 		}
 		dir, aerr := aside()
+		s.asideKept = aerr == nil
 		if aerr != nil {
 			dir = aerr.Error()
 		}

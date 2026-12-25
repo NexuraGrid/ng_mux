@@ -119,7 +119,8 @@ func (k *saver) brokenRestore() bool {
 
 // unsure reports whether something is gone from now that the user may not have
 // closed. When a machine goes down its shells and agents end too, some before
-// this daemon. So what no command closed has to be gone twice in a row.
+// this daemon. So what no command closed has to be gone twice in a row. What was
+// restored and ended before anyone used it is set aside, and saving goes on.
 func (k *saver) unsure(now captured, sure bool) bool {
 	missing := make(map[held]bool)
 	for h, p := range k.held {
@@ -129,13 +130,19 @@ func (k *saver) unsure(now captured, sure bool) bool {
 	}
 	before := k.missing
 	k.missing = missing
-	if len(missing) > 0 && k.brokenRestore() {
-		return true
-	}
 	for h := range missing {
 		if !sure && !before[h] {
 			return true
 		}
+	}
+	if len(missing) > 0 && k.brokenRestore() && !k.srv.asideKept {
+		dir, err := k.srv.store.CopyAside()
+		k.report(err)
+		if err != nil {
+			return true // not without a copy
+		}
+		k.srv.asideKept = true
+		k.srv.log.Printf("restored panes ended before anyone used them (set aside: %s)", dir)
 	}
 	return false
 }
