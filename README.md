@@ -28,6 +28,8 @@ Working now:
 - split a pane left/right or top/bottom; **resize panes** with the keyboard
 - move focus between panes; cycle / select / kill windows
 - switch between sessions while attached
+- sessions **come back after a reboot or a power cut**, with their text, folders
+  and Claude Code / Codex conversations ([details](#after-a-restart))
 - named sessions: `ngmux new -s work`, `ngmux attach -t work`
 - **scrollback + copy-mode**: scroll history, select text, yank to a paste
   buffer, paste it back, and to the system clipboard (`set set-clipboard off`
@@ -115,8 +117,9 @@ ngmux update
 
 This replaces the program, but a server that is already running stays on the
 old version. Run `ngmux kill-server` and start ngmux again to finish the
-update; that **closes every session**, so save your work first. `ngmux version`
-prints the installed version, not the running server's.
+update. That **ends the programs in the panes**, so save your work first; the
+sessions themselves [come back](#after-a-restart), unless the server that runs is
+of a version from before that. `ngmux version` prints the installed version, not the running server's.
 
 ### Using Claude Code or Codex?
 
@@ -145,10 +148,10 @@ GOOS=windows go build ./cmd/ngmux   # Windows binary
 
 ```
 ngmux [new] [-s name]      start the server if needed, then attach
-ngmux attach | a [-t name] attach to a running server
+ngmux attach | a [-t name] attach to a running server, or to saved sessions
 ngmux ls                   list sessions
 ngmux kill-session -t name kill one session
-ngmux kill-server          stop the server
+ngmux kill-server          stop the server; its sessions come back next time
 ngmux update               install the latest release
 ngmux version              print the installed version
 ngmux <command> [args]     run a command on the running server:
@@ -183,6 +186,32 @@ While attached: `Ctrl-b (` / `Ctrl-b )` move between sessions, `Ctrl-b :
 new-session -s NAME` creates one without leaving, `Ctrl-b $` asks for a new name
 for the current one, `Ctrl-b d` detaches, and `Ctrl-b m` pops up this list.
 An unnamed session gets the next free number (`0`, `1`, `2`, …), like tmux.
+
+### After a restart
+
+If the machine reboots, loses power or ngmux is killed, start ngmux as usual and
+your sessions are there again: windows, splits, names and sizes, each pane in the
+folder it was in, with the text it showed (its last 2000 lines).
+
+- **Claude Code and Codex** open the conversation they had. Nothing is sent to
+  them: a turn that was cut short waits for you to go on. Needs the hooks (see
+  [Coding agents](#coding-agents)). Options you had started them with, such as
+  `--model`, are not kept.
+- **Other programs are not started again.** The text shows what ran, and below it
+  there is a new shell.
+- **What you close stays closed**: a pane, a window, a session or
+  `ngmux kill-session`. `ngmux kill-server` does not count as closing.
+- A power cut can lose the last seconds: layout is saved every 2 seconds and text
+  every 10, when they change.
+- On Windows the old text is above the new prompt: scroll up. The folder is taken
+  from the usual `PS C:\src>` prompt; if you changed yours, have it print
+  `` "$([char]27)]9;9;$PWD$([char]7)" `` as well, as for Windows Terminal.
+
+The text of your panes is on the disk, in `~/.local/state/ngmux`
+(`$XDG_STATE_HOME/ngmux` if set, `%LOCALAPPDATA%\ngmux` on Windows), and can hold
+secrets that were on screen. Only your user can read it. `set restore-text off`
+leaves the text out, and `set restore-sessions off` turns all of this off; both
+delete what was saved when the server next starts.
 
 ### Key bindings
 
@@ -390,7 +419,7 @@ mistakes, not a program set on fooling ngmux: it runs as your user.
 - After 20 tasks in a row without a prompt of yours, agents must ask you first.
 - Codex cannot reach ngmux from its sandbox, so it asks you before it gives
   work to others. Receiving and answering need nothing.
-- Tasks are kept in memory: `ngmux kill-server` loses them.
+- Tasks are kept in memory: they do not survive a restart, though the agents do.
 
 Good to know:
 
@@ -426,7 +455,7 @@ ngmux reads the first of these that applies:
    `~/Library/Application Support/ngmux/ngmux.conf` on macOS.
 
 The file is read when the server starts, so run `ngmux kill-server` (which
-ends every session) after editing it. One directive per line:
+ends what runs in the panes) after editing it. One directive per line:
 
 ```
 set prefix C-a
@@ -439,6 +468,8 @@ set set-clipboard on
 set theme dark
 set pane-titles on
 set confirm-kill on
+set restore-sessions on
+set restore-text on
 set agent-tasks off
 bind s split-vertical
 bind v split-horizontal
@@ -475,6 +506,10 @@ Turn it `off` to give that row back to the panes.
 
 `agent-tasks` (default `off`) lets every coding agent take work from the others
 (see [Coding agents](#coding-agents)).
+
+`restore-sessions` (default `on`) saves the sessions and brings them back when the
+server starts, and `restore-text` (default `on`) also saves the text of the panes
+(see [After a restart](#after-a-restart)).
 
 `confirm-kill` (default `on`) makes `Ctrl-b x` and `Ctrl-b &` ask before closing
 a pane or window. Your own `bind` of those keys, and the commands, never ask.

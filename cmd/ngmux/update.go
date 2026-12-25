@@ -13,6 +13,8 @@ import (
 	"runtime/debug"
 	"strings"
 	"time"
+
+	"github.com/MauricioJC3/ng_mux/internal/ipc"
 )
 
 // updateRepo is the GitHub "owner/name" the update command pulls releases from.
@@ -107,7 +109,11 @@ func selfUpdate(out io.Writer, force bool) error {
 		return err
 	}
 	fmt.Fprintf(out, "updated to %s\n", rel.TagName)
-	fmt.Fprintln(out, "a server that is already running stays on the old version until you run `ngmux kill-server` (this closes every session)")
+	loses := "this closes every session"
+	if hasSaved(ipc.DefaultEndpoint) { // a server from before sessions were saved has none
+		loses = "this ends what runs in the panes; your sessions come back when you start ngmux again"
+	}
+	fmt.Fprintf(out, "a server that is already running stays on the old version until you run `ngmux kill-server` (%s)\n", loses)
 	agentHint(out)
 	return nil
 }

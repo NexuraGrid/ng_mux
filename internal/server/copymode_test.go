@@ -137,8 +137,8 @@ func realPaneSession(t *testing.T, history int) (*session, *vterm.Term) {
 	ff := &fakeFleet{}
 	var vt *vterm.Term
 	srv, _ := newTestServerWith(t, func(o *sessionOpts) {
-		o.newPane = func(id layout.PaneID, cols, rows int, shell []string, hist int) (*pane, error) {
-			p, err := ff.factory()(id, cols, rows, shell, hist)
+		o.newPane = func(id layout.PaneID, cols, rows int, shell []string, dir string, hist int) (*pane, error) {
+			p, err := ff.factory()(id, cols, rows, shell, dir, hist)
 			vt = vterm.New(cols, rows, nil)
 			vt.SetHistoryLimit(history)
 			p.vt = vt

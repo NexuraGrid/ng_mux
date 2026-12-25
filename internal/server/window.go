@@ -47,7 +47,7 @@ func newWindow(id int, name string, paneID layout.PaneID, cols, rows int, shell 
 	if newPane == nil {
 		newPane = startPane
 	}
-	p, err := newPane(paneID, cols, rows, shell, histLimit)
+	p, err := newPane(paneID, cols, rows, shell, "", histLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -174,7 +174,7 @@ func (w *window) split(sess *session, dir layout.Orientation, cols, rows int) er
 		return err
 	}
 	r := layout.Compute(newTree, outer)[newID]
-	p, err := w.newPane(newID, max1(r.W), max1(r.H), w.shell, w.histLimit)
+	p, err := w.newPane(newID, max1(r.W), max1(r.H), w.shell, "", w.histLimit)
 	if err != nil {
 		return err
 	}

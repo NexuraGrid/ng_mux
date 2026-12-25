@@ -9,7 +9,9 @@ import (
 	"io"
 	"log"
 	"net"
+	"os"
 	osexec "os/exec"
+	"os/signal"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +22,7 @@ import (
 	"github.com/MauricioJC3/ng_mux/internal/ipc"
 	"github.com/MauricioJC3/ng_mux/internal/protocol"
 	"github.com/MauricioJC3/ng_mux/internal/render"
+	"github.com/MauricioJC3/ng_mux/internal/saved"
 )
 
 // frameInterval is how often the daemon repaints. ~33 fps is smooth for a
@@ -28,6 +31,9 @@ const frameInterval = 30 * time.Millisecond
 
 // minFrameGap is the shortest time between two frames painted ahead of the tick.
 const minFrameGap = 8 * time.Millisecond
+
+// killServerWait bounds how long kill-server waits for the sessions to be saved.
+const killServerWait = 10 * time.Second
 
 // defaultSessionName is used when a client attaches without naming a session.
 const defaultSessionName = "0"
@@ -60,8 +66,19 @@ type Server struct {
 
 	quitOnce sync.Once
 	done     chan struct{}
-	imgs     atomic.Int32  // attached clients whose terminal shows images
-	wake     chan struct{} // asks broadcastLoop for a frame before the next tick
+	emptied  bool          // why done was closed: no session is left
+	closed   chan struct{} // closed once the server no longer listens
+	ready    chan struct{} // closed once the saved sessions are back
+
+	// store is where sessions are saved, nil if they are not.
+	store     *saved.Store
+	saveTimes saveTimes
+	// restoredFront is the session that was used last before the restart.
+	// Written before ready is closed.
+	restoredFront string
+
+	imgs atomic.Int32  // attached clients whose terminal shows images
+	wake chan struct{} // asks broadcastLoop for a frame before the next tick
 
 	// lastMinute is the wall-clock minute the broadcaster last painted, so the
 	// status-bar clock still advances even when nothing else changed. -1 forces
@@ -88,7 +105,12 @@ func newServer(ep ipc.Endpoint, initCols, initRows int, logger *log.Logger, opts
 		default:
 		}
 	}
+	ready := make(chan struct{})
+	close(ready) // Run opens it while it brings sessions back
 	return &Server{
+		ready:      ready,
+		closed:     make(chan struct{}),
+		saveTimes:  defaultSaveTimes,
 		wake:       wake,
 		ep:         ep,
 		log:        logger,
@@ -137,19 +159,54 @@ func Run(ep ipc.Endpoint, initCols, initRows int, logger *log.Logger) error {
 
 	// No session is created up front: the first attach creates the one it
 	// names, so `ngmux new -s test` on a fresh server leaves only "test".
+	// Saved ones come back first; clients wait for that in handleConn.
+	ready := make(chan struct{})
+	srv.ready = ready
+	srv.store = openStore(ep.Name, cfg.RestoreSessions, logger)
+	sigs := make(chan os.Signal, 1)
+	notifyStop(sigs)
+	defer signal.Stop(sigs)
 	go srv.acceptLoop()
 	go srv.broadcastLoop()
+	srv.restore(cfg.RestoreText)
+	close(ready)
 
-	<-srv.done
+	keep := newSaver(srv, cfg.RestoreText)
+	signalled := keep.loop(sigs)
+	if srv.emptied {
+		keep.close()
+	} else {
+		keep.save(true, !signalled)
+	}
 	srv.ln.Close()
 	ipc.Remove(ep)
+	close(srv.closed)
 	srv.shutdownAll()
+	if srv.emptied {
+		keep.forget(sigs)
+	}
 	srv.log.Printf("server on %q stopped", ep.Name)
 	return nil
 }
 
-func (s *Server) quit() {
-	s.quitOnce.Do(func() { close(s.done) })
+// quit stops the server. Its sessions stay saved.
+func (s *Server) quit() { s.quitFor(false) }
+
+func (s *Server) quitFor(emptied bool) {
+	s.quitOnce.Do(func() {
+		s.emptied = emptied
+		close(s.done)
+	})
+}
+
+// sessionFor is the session a client gets that named none: the usual one, or
+// else the one used last before a restart. Otherwise the user would find an empty
+// session and think that the others are lost.
+func (s *Server) sessionFor(name string) string {
+	if name == "" && !s.hasSession(defaultSessionName) && s.hasSession(s.restoredFront) {
+		return s.restoredFront
+	}
+	return name
 }
 
 // getOrCreateSession returns the named session, creating it if absent.
@@ -222,7 +279,7 @@ func (s *Server) sessionEmptied(name string) {
 
 	if len(s.sessions) == 0 {
 		s.mu.Unlock()
-		s.quit()
+		s.quitFor(true)
 		return
 	}
 
@@ -274,6 +331,7 @@ func (s *Server) handleConn(conn net.Conn) {
 		conn.Close()
 		return
 	}
+	<-s.ready
 
 	switch first.Type {
 	case protocol.TypeListReq:
@@ -281,9 +339,14 @@ func (s *Server) handleConn(conn net.Conn) {
 		conn.Close()
 
 	case protocol.TypeKillServer:
+		s.quit()
+		// Once it says bye, a new server can start and read what this one saved.
+		select {
+		case <-s.closed:
+		case <-time.After(killServerWait):
+		}
 		_ = pc.Write(protocol.Message{Type: protocol.TypeBye})
 		conn.Close()
-		s.quit()
 
 	case protocol.TypeKillSession:
 		s.killSession(first.Name)
@@ -342,7 +405,7 @@ func (s *Server) killSession(name string) {
 
 // serveClient runs one attached client until it detaches or disconnects.
 func (s *Server) serveClient(pc *protocol.Conn, attach protocol.Message) {
-	sess, err := s.getOrCreateSession(attach.Name)
+	sess, err := s.getOrCreateSession(s.sessionFor(attach.Name))
 	if err != nil {
 		_ = pc.Write(protocol.Message{Type: protocol.TypeError, Name: err.Error()})
 		pc.Close()
@@ -355,6 +418,8 @@ func (s *Server) serveClient(pc *protocol.Conn, attach protocol.Message) {
 	s.addClient(cl)
 	defer s.removeClient(cl)
 	s.fitSessions()
+
+	sess.greet()
 
 	go cl.writeLoop()
 	cl.reset()

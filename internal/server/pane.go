@@ -50,6 +50,8 @@ type screen interface {
 	// Graphics returns the image commands the app sent after mark since that a
 	// client's terminal still needs, and the mark to pass next time.
 	Graphics(since uint64) (chunks [][]byte, last uint64)
+	// WorkDir is the folder the shell last reported, "" if it never did.
+	WorkDir() string
 	// Close stops the emulator's asynchronous reply-delivery goroutine (see
 	// vterm.Term.Close). Called once the pane's pty is closed.
 	Close()
@@ -57,7 +59,7 @@ type screen interface {
 
 // paneFactory builds a pane for a window. Injected through sessionOpts so tests
 // can supply fakes; production always uses startPane.
-type paneFactory func(id layout.PaneID, cols, rows int, shell []string, histLimit int) (*pane, error)
+type paneFactory func(id layout.PaneID, cols, rows int, shell []string, dir string, histLimit int) (*pane, error)
 
 // pane couples a child process on a pty with the emulator that interprets its
 // output. One pane == one shell. win is the window that currently holds it, so
@@ -84,6 +86,13 @@ type pane struct {
 	// not tripped by a resize, so re-attaching does not light up every tab.
 	output atomic.Bool
 
+	// unsaved is set along with output, and cleared once the pane's text is on
+	// its way to the disk (see saver).
+	unsaved atomic.Bool
+	// promptDir is the folder last seen in a prompt (see promptDir). Guarded by
+	// the session's mu.
+	promptDir string
+
 	// onOutput, when set, is called after each piece of output has been fed to
 	// the emulator. Set by the session before pump starts.
 	onOutput func()
@@ -105,11 +114,11 @@ type pane struct {
 }
 
 // startPane opens a pty running shell (argv: program then arguments; empty =
-// platform default) and wires an emulator with the given scrollback limit. It
+// platform default) in dir ("" = the daemon's) and wires an emulator with the given scrollback limit. It
 // is the production paneFactory.
-func startPane(id layout.PaneID, cols, rows int, shell []string, histLimit int) (*pane, error) {
+func startPane(id layout.PaneID, cols, rows int, shell []string, dir string, histLimit int) (*pane, error) {
 	uid := paneUID.Add(1)
-	cfg := ptyx.Config{Cols: cols, Rows: rows, Env: paneEnviron(os.Environ(), uid)}
+	cfg := ptyx.Config{Cols: cols, Rows: rows, Dir: dir, Env: paneEnviron(os.Environ(), uid)}
 	if len(shell) > 0 {
 		cfg.Prog, cfg.Args = shell[0], shell[1:]
 	}
@@ -177,6 +186,7 @@ func (p *pane) pump(onExit func(*pane)) {
 		if n > 0 {
 			p.feed(buf[:n])
 			p.output.Store(true)
+			p.unsaved.Store(true)
 			if p.onOutput != nil {
 				p.onOutput()
 			}

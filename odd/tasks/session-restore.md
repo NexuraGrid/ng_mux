@@ -2,7 +2,7 @@
 
 Objective: ngmux remembers its sessions and builds them again after a reboot, a crash or `kill-server`.
 Branch: `feat/session-restore` (from `main` at v0.11.0). Delivery: `ask-on-risk`. Runner: `go test -race ./...`.
-State: **planned, not started** (2026-12-23). No code written. Resolve the open decisions before T1.
+State: done, not published (2026-12-24).
 
 ## Specs
 
@@ -10,14 +10,15 @@ State: **planned, not started** (2026-12-23). No code written. Resolve the open 
 - S2 The outcome, in the user's words: "La idea es que ngmux recuerde las ventanas, los paneles y las carpetas, y los vuelva a armar al abrir."
 - S3 Limit already explained to the user: the layout comes back, but not the programs that were running. A worker has to be started again.
 
-## Open decisions (the user's)
+- S4 What must come back, in the user's words (2026-12-24): "si se apaga el pc por algun motivo no se pierdan las pestañas o las paneles y lo que hay en estos" and "me interesa guardar todo osea lo que habia en las pantallas y las ventanas que tenia y demas demanera que si tenia un claude y pasa algo pueda volver a ver el claude con lo que estaba haciendo".
+- S5 "las cosas que cierre a proposito si se pierden": what the user closes does not come back.
 
-The recommendations are proposals, not requirements.
+## Decisions
 
-- D1 When to restore: automatically when the server starts, or on request (for example `ngmux restore`). Recommended: automatic, with a config option to turn it off.
-- D2 After an explicit `kill-server`: S1 includes updating through it, so sessions should come back. That leaves the question of how to close everything for good. Recommended: `kill-session` and closing the last pane forget a session; `kill-server` keeps it.
-- D3 Whether to show the old scrollback text. Recommended: no. Logs can hold secrets, and this would write them to disk.
-- D4 Whether to remember which command ran in each pane. Recommended: not in the first version, and never run one again without asking.
+- D1 Restore automatically when the server starts; `set restore-sessions off` turns it off and deletes what was saved.
+- D2 `kill-session` and closing the last pane forget a session; `kill-server`, a signal, a crash or a power cut keep it.
+- D3 The text of the panes is saved (S4), readable only by the user; `set restore-text off` leaves it out.
+- D4 A Claude Code or Codex conversation is opened again by its session id. Nothing is sent to it. Other programs are not run again: their text shows what they were.
 
 ## What the code has today
 
@@ -51,11 +52,10 @@ Many of the users are on Windows, so check this there first: it decides how usef
 
 | ID | Specs | Work | Route | Status |
 |----|-------|------|-------|--------|
-| T0 | S2 | Settle D1-D4 with the user; try reading the folder on Linux, Windows and macOS | inline | pending |
-| T1 | S2 | Versioned state file: save, load, atomic writes, damaged-file handling | inline | pending |
-| T2 | S2 | Know each pane's folder and start panes in one | inline | pending |
-| T3 | S1, S2 | Save on changes; rebuild sessions, windows, splits, names and focus | inline | pending |
-| T4 | S1, S3 | Notice to the user, config option, README, e2e: stop the server, start it, compare | inline | pending |
+| T1 | S2, S4 | Versioned state on disk: atomic writes, damaged files set aside; pane text as ANSI | inline | done |
+| T2 | S2 | Know each pane's folder (Linux, macOS, Windows, OSC 7 / 9;9) and start panes in one | inline | done |
+| T3 | S1, S2, S4, S5 | Save on changes and on stop; rebuild sessions, windows, splits, text, agents | inline | done |
+| T4 | S1, S3 | Attach after a restart, notice, config options, README, e2e, check on real Windows | inline | done |
 
 Expected risk: item 1 (a persisted format) and item 4 (saving while sessions change).
 
@@ -63,3 +63,8 @@ Expected risk: item 1 (a persisted format) and item 4 (saving while sessions cha
 
 - L1 User request (2026-12-23), verbatim: "Ok por favor documeta esto; Recuperar las sesiones después de un reinicio. Hoy, si se reinicia la PC, se cae el servidor o alguien actualiza con kill-server, se pierde todo. La idea es que ngmux recuerde las ventanas, los paneles y las carpetas, y los vuelva a armar al abrir. y dejalo para continuyarlo despues"
 - L2 Agreed order: collect feedback on v0.11.0 first and test it on Windows Server 2016, then start here.
+- L3 User request (2026-12-24), verbatim: "necesito que por favor me ayudes con algo a hacer la otra parte que hablamos y es que si se apaga el pc por algun motivo no se pierdan las pestañas o las paneles y lo que hay en estos de ngmux , ya que actualmente si se apaga se pierden cosas y pues ngmux lo utilizan en servidores"
+- L4 Answer on D1-D4 (2026-12-24), verbatim: "si yo entiendo que las cosas que cierre a proposito si se pierden, y pues me interesa guardar todo osea lo que habia en las pantallas y las ventanas que tenia y demas demanera que si tenia un claude y pasa algo pueda volver a ver el claude con lo que estaba haciendo se puede o ya esta asi?"
+- L5 Folders: Linux `/proc`, macOS `proc_pidinfo` by raw system call (compiled, never run on a Mac), Windows the process's own block. PowerShell tells neither Windows nor the terminal, so its folder is read from the `PS C:\src>` on the screen, or from OSC 7 / 9;9 if the prompt sends one. Checked on Windows 10 19045.
+- L6 A shutdown ends the shells too, maybe before the daemon. So a pane that is gone counts only when it is still gone 2 s later, and what the end of the last session deletes can be undone for 1 s by a signal (Windows: `SM_SHUTTINGDOWN`).
+- L7 Evidence: `go test -race ./...`; `TestSessionsSurvive` ends a real daemon with SIGKILL, SIGTERM, SIGTERM after its shells, and `kill-server`. By hand: a daemon killed on Windows with PowerShell panes and a stand-in agent; a real Claude Code conversation resumed on Linux. That Windows run found that a prompt broken by a narrow pane was not recognized; fixed, with a test.

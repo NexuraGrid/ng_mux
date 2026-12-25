@@ -27,6 +27,7 @@ import (
 	"github.com/MauricioJC3/ng_mux/internal/ipc"
 	"github.com/MauricioJC3/ng_mux/internal/protocol"
 	"github.com/MauricioJC3/ng_mux/internal/ptyx"
+	"github.com/MauricioJC3/ng_mux/internal/saved"
 	"github.com/MauricioJC3/ng_mux/internal/server"
 )
 
@@ -91,10 +92,10 @@ func usage(w io.Writer) {
 	fmt.Fprint(w, `ngmux - cross-platform terminal multiplexer
 
   ngmux [new] [-s name]      start the server if needed, then attach
-  ngmux attach|a [-t name]   attach to a running server
+  ngmux attach|a [-t name]   attach to a running server, or to saved sessions
   ngmux ls                   list sessions
   ngmux kill-session -t name kill one session
-  ngmux kill-server          stop the server
+  ngmux kill-server          stop the server; its sessions come back next time
   ngmux update               download and install the latest release
   ngmux version              print the version
   ngmux <command> [args...]  run a command on the running server, e.g.
@@ -186,7 +187,7 @@ func cmdNew(ep ipc.Endpoint, args []string) error {
 }
 
 // attach runs the client on this terminal. If the server vanishes under it, the
-// error says where to look and that the sessions are gone.
+// error says where to look.
 func attach(ep ipc.Endpoint, session string) error {
 	err := client.Attach(ep, session, os.Stdin, os.Stdout)
 	if errors.Is(err, client.ErrLostServer) {
@@ -208,11 +209,19 @@ func cmdAttach(ep ipc.Endpoint, args []string) error {
 	if err != nil {
 		return err
 	}
-	conn, err := dialServer(ep, "no server running (use `ngmux new`)")
-	if err != nil {
+	conn, err := ipc.Dial(ep)
+	switch {
+	case err == nil:
+		conn.Close()
+	case !errors.Is(err, ipc.ErrNoServer):
 		return err
+	case !hasSaved(ep):
+		return errors.New("no server running (use `ngmux new`)")
+	default: // after a restart the sessions are there to come back to
+		if err := startDaemon(ep); err != nil {
+			return err
+		}
 	}
-	conn.Close()
 	return attach(ep, name)
 }
 
@@ -227,8 +236,18 @@ func dialServer(ep ipc.Endpoint, noServer string) (net.Conn, error) {
 	return conn, err
 }
 
+// hasSaved reports whether a server on ep would bring sessions back.
+func hasSaved(ep ipc.Endpoint) bool {
+	store, err := saved.Open(ep.Name)
+	return err == nil && store.Exists()
+}
+
 func cmdList(ep ipc.Endpoint) error {
-	conn, err := dialServer(ep, "no server running")
+	none := "no server running"
+	if hasSaved(ep) {
+		none += "; your saved sessions come back when you run ngmux"
+	}
+	conn, err := dialServer(ep, none)
 	if err != nil {
 		return err
 	}

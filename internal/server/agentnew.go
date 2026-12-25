@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -222,15 +221,20 @@ func (p *pane) dir() string {
 	if p.agent != nil && p.agent.state != agentExited && p.agent.dir != "" {
 		return p.agent.dir
 	}
-	pt, ok := p.pt.(interface{ Pid() int })
-	if !ok || runtime.GOOS != "linux" || pt.Pid() <= 0 {
-		return ""
+	system := ""
+	if pt, ok := p.pt.(interface{ Pid() int }); ok {
+		system = ptyx.WorkDir(pt.Pid())
 	}
-	dir, err := os.Readlink("/proc/" + strconv.Itoa(pt.Pid()) + "/cwd")
-	if err != nil || strings.HasSuffix(dir, " (deleted)") {
-		return ""
+	said := p.vt.WorkDir()
+	if said == "" {
+		said = p.promptDir
 	}
-	return dir
+	// Windows only knows where a PowerShell was started. Elsewhere what the
+	// system says is always right, and the shell's word may be an old one.
+	if system == "" || runtime.GOOS == "windows" && said != "" {
+		return said
+	}
+	return system
 }
 
 // repoOf is the top of the git repository that dir is in, "" for none.

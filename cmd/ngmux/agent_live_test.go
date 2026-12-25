@@ -30,6 +30,7 @@ func liveServer(t *testing.T) (ep ipc.Endpoint, ask func(line string) string, pa
 		t.Fatal(err)
 	}
 	t.Setenv("NGMUX_CONFIG", conf)
+	t.Setenv("XDG_STATE_HOME", dir)
 	id, shell := filepath.Join(dir, "pane"), filepath.Join(dir, "shell")
 	script := "#!/bin/sh\necho $NGMUX_PANE > " + id + ".new && mv " + id + ".new " + id + "\nexec cat\n"
 	if err := os.WriteFile(shell, []byte(script), 0o700); err != nil {
