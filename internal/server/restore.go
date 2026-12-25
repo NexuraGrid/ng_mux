@@ -22,6 +22,7 @@ func (s *Server) restore(text bool) {
 		return
 	}
 	s.store.DropClosed()
+	s.folders = folders{stat: os.Stat, left: folderWait}
 	if !text {
 		defer s.store.DropTexts() // last, also from what is set aside here
 	}
@@ -182,7 +183,7 @@ func restoredTree(n *saved.Node, depth int, next func() layout.PaneID) (*layout.
 func (s *Server) restorePane(sess *session, id layout.PaneID, r layout.Rect, sp saved.Pane, text bool) (*pane, error) {
 	home, _ := os.UserHomeDir()
 	dir, note := sp.Dir, ""
-	if dir != "" && !isDir(dir) {
+	if dir != "" && !s.folders.has(dir) {
 		note = fmt.Sprintf("the folder %s is gone", printable(dir))
 		dir = ""
 	}
@@ -255,9 +256,33 @@ func (s *Server) showSaved(p *pane, name, note string, rows int) {
 	}
 }
 
-func isDir(path string) bool {
-	fi, err := os.Stat(path)
-	return err == nil && fi.IsDir()
+// folderWait is how long a restore waits in all for folders that do not answer,
+// on a network drive that is down, and folderWaitMin what each one gets anyway.
+const (
+	folderWait    = 5 * time.Second
+	folderWaitMin = 100 * time.Millisecond
+)
+
+// folders finds out which saved folders are there.
+type folders struct {
+	stat func(string) (os.FileInfo, error)
+	left time.Duration
+}
+
+func (f *folders) has(path string) bool {
+	found := make(chan bool, 1)
+	go func() {
+		fi, err := f.stat(path)
+		found <- err == nil && fi.IsDir()
+	}()
+	start := time.Now()
+	defer func() { f.left -= time.Since(start) }()
+	select {
+	case ok := <-found:
+		return ok
+	case <-time.After(max(f.left, folderWaitMin)):
+		return false
+	}
 }
 
 // conversationID is what the ids of agents look like. One goes in a command line.

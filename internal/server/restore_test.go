@@ -381,6 +381,7 @@ func TestPromptDir(t *testing.T) {
 	for out, want := range map[string]string{
 		"PS C:\\> cd src\r\nPS C:\\src x> dir\r\nfile":     `C:\src x`,
 		"PS C:\\a> ssh linux\r\nu@h:~$ ":                   `C:\a`,
+		"PS \\\\host\\share> ":                             "",
 		"PS HKLM:\\> ":                                     "",
 		"PSReadLine 2.0\r\nPS 1 2 3":                       "",
 		"PS C:\\a-folder-with-a-name-longer-than-that> ls": `C:\a-folder-with-a-name-longer-than-that`,
@@ -721,4 +722,54 @@ func TestZoomedTextKeepsItsLines(t *testing.T) {
 		}
 	}
 	t.Errorf("the line is broken: %q", paneText(view, 0))
+}
+
+func TestFoldersThatDoNotAnswer(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	dir := t.TempDir()
+	f := folders{left: 20 * time.Millisecond, stat: func(p string) (os.FileInfo, error) {
+		if p != dir {
+			<-release
+		}
+		return os.Stat(p)
+	}}
+	for range 3 {
+		if f.has("down") {
+			t.Error("a folder that does not answer counts as there")
+		}
+	}
+	if !f.has(dir) {
+		t.Error("a good folder does not count after the bad ones")
+	}
+}
+
+func TestKilledRestoredSessionStaysClosed(t *testing.T) {
+	for _, line := range []string{"", "kill-window -t 0", "kill-pane -t 0"} {
+		stateHome(t)
+		srv, _, _ := savingServer(t)
+		_, _ = srv.getOrCreateSession("0")
+		newSaver(srv, true).save(true, true)
+		again, _, _ := savingServer(t)
+		again.restore(true)
+		keep := newSaver(again, true)
+		seen := make(chan bool)
+		go func() {
+			<-again.done
+			seen <- keep.brokenRestore()
+		}()
+		if line == "" {
+			again.killSession("0")
+		} else {
+			exec(t, again, line)
+		}
+		if <-seen {
+			t.Errorf("%q: closing it does not count as using it", line)
+		}
+		keep.close()
+		keep.forget(false, nil)
+		if again.store.Exists() {
+			t.Errorf("%q: it comes back", line)
+		}
+	}
 }

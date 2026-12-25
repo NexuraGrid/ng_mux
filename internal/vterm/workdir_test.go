@@ -14,6 +14,8 @@ func TestWorkDir(t *testing.T) {
 		{"\x1b]7;file:///C:/src\x07", "C:/src"},
 		{"\x1b]9;9;\"C:\\my src\"\x07", `C:\my src`},
 		{"\x1b]7;file:///here\x07\x1b]7;file://another-host/there\x07", "/here"},
+		{"\x1b]9;9;\\\\host\\share\x07\x1b]9;9;//host/share\x07\x1b]9;9;/\\host\\share\x07", ""},
+		{"\x1b]7;file:////host/share\x07\x1b]9;9;\\??\\UNC\\host\x07\x1b]9;9;src\x07", ""},
 		{"\x1b]7;http://x/y\x07\x1b]9;4;1;50\x07\x1b]9;a message\x07", ""},
 	} {
 		term := New(80, 5, nil)

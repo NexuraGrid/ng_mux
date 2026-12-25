@@ -81,6 +81,8 @@ type Server struct {
 	// ends does so by itself: a shell that cannot start, say.
 	restoredPanes []*pane
 	touched       *atomic.Bool
+	folders       folders      // only for the restore
+	bye           sync.RWMutex // held for reading while kill-server is answered
 	// asideKept is whether a copy of what was restored is already set aside.
 	// The restore sets it, then only the saver uses it.
 	asideKept bool
@@ -205,6 +207,7 @@ func Run(ep ipc.Endpoint, initCols, initRows int, logger *log.Logger) error {
 	if srv.emptied {
 		keep.forget(signalled, sigs)
 	}
+	srv.bye.Lock() // whoever asked for the end is told before the process exits
 	srv.log.Printf("server on %q stopped", ep.Name)
 	return nil
 }
@@ -359,12 +362,15 @@ func (s *Server) handleConn(conn net.Conn) {
 		conn.Close()
 
 	case protocol.TypeKillServer:
+		s.bye.RLock()
+		defer s.bye.RUnlock()
 		s.quit()
 		// Once it says bye, a new server can start and read what this one saved.
 		select {
 		case <-s.closed:
 		case <-time.After(killServerWait):
 		}
+		_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
 		_ = pc.Write(protocol.Message{Type: protocol.TypeBye})
 		conn.Close()
 
@@ -423,6 +429,7 @@ func (s *Server) killSession(name string) {
 			w.markClosing()
 		}
 		sess.mu.Unlock()
+		s.opts.use() // before the server can end because of this
 		sess.shutdown()
 		s.sessionEmptied(name)
 		s.opts.closed()

@@ -164,8 +164,8 @@ func cmdKillWindow(c *cmdCtx) (string, error) {
 	victim := c.sess.windows[c.sess.cur]
 	c.sess.removeWindowAt(c.sess.cur)
 	victim.markClosing()
-	victim.closeAll()
 	c.sess.opts.closed()
+	victim.closeAll()
 	return "", nil
 }
 

@@ -211,7 +211,9 @@ The text of your panes is on the disk, in `~/.local/state/ngmux`
 (`$XDG_STATE_HOME/ngmux` if set, `%LOCALAPPDATA%\ngmux` on Windows), and can hold
 secrets that were on screen. Only your user can read it. `set restore-text off`
 leaves the text out, and `set restore-sessions off` turns all of this off; both
-delete what was saved when the server next starts.
+delete what was saved when the server next starts. What could not be brought back
+is kept in a folder that ends in `.bad`, next to the others, until that happens
+again; the log says so. Delete it if you do not need it.
 
 ### Key bindings
 

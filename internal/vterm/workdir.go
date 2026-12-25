@@ -16,9 +16,19 @@ func (t *Term) WorkDir() string {
 // onWorkDir is vt10x's hook for OSC 7 and OSC 9;9. It runs inside t.t.Write
 // with t.mu held.
 func (t *Term) onWorkDir(dir string) {
-	if dir = localDir(dir, os.Hostname); dir != "" {
+	if dir = localDir(dir, os.Hostname); isLocalPath(dir) {
 		t.workDir = dir
 	}
+}
+
+// isLocalPath accepts /src and C:\src, but no network path such as \\host\share.
+// Anything shown in a pane can name a folder, also a server the user went to
+// with ssh, and opening one of those makes Windows log in to that host.
+func isLocalPath(p string) bool {
+	if len(p) > 2 && p[1] == ':' {
+		return p[2] == '\\' || p[2] == '/'
+	}
+	return strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "//") && !strings.HasPrefix(p, "/\\")
 }
 
 // localDir is the path that a shell reported, "" if it is on another machine:

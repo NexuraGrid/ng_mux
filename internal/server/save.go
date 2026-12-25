@@ -368,7 +368,7 @@ func savedTree(n *layout.Node) *saved.Node {
 }
 
 // psPrompt is the prompt that PowerShell has unless the user changes it.
-var psPrompt = regexp.MustCompile(`^PS ([A-Za-z]:\\[^>]*|\\\\[^>]+)> ?`)
+var psPrompt = regexp.MustCompile(`^PS ([A-Za-z]:\\[^>]*)> ?`)
 
 // maxPromptRows is how many rows of a narrow pane a prompt is looked for in.
 const maxPromptRows = 8
