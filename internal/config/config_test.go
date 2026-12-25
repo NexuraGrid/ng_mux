@@ -543,3 +543,21 @@ func TestAgentTasks(t *testing.T) {
 		t.Fatal("no error for a bad value")
 	}
 }
+
+func TestRestoreSettings(t *testing.T) {
+	if c := Default(); !c.RestoreSessions || !c.RestoreText {
+		t.Fatal("restoring should default to on")
+	}
+	for name, field := range map[string]func(Config) bool{
+		"restore-sessions": func(c Config) bool { return c.RestoreSessions },
+		"restore-text":     func(c Config) bool { return c.RestoreText },
+	} {
+		c := Default()
+		if err := c.set(name, "off"); err != nil || field(c) {
+			t.Errorf("set %s off: err=%v value=%v", name, err, field(c))
+		}
+		if err := c.set(name, "maybe"); err == nil {
+			t.Errorf("set %s maybe is accepted", name)
+		}
+	}
+}

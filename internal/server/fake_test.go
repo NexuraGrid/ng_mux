@@ -139,6 +139,7 @@ type fakeScreen struct {
 	closed     bool  // set by Close, so tests can assert a pane closed its screen
 	title      string
 	clip       string   // pending OSC 52 text, see setClipboard
+	workDir    string   // folder reported by the shell
 	graphics   []string // image commands, see setGraphics
 }
 
@@ -321,17 +322,18 @@ type fakePane struct {
 	scr  *fakeScreen
 	p    *pane
 	argv []string
+	dir  string // where it was started
 }
 
 func (ff *fakeFleet) factory() paneFactory {
-	return func(id layout.PaneID, cols, rows int, shell []string, hist int) (*pane, error) {
+	return func(id layout.PaneID, cols, rows int, shell []string, dir string, hist int) (*pane, error) {
 		pt := newFakePty(cols, rows)
 		sc := newFakeScreen(cols, rows)
 		sc.SetHistoryLimit(hist)
 		p := &pane{id: id, pt: pt, vt: sc}
 		pt.queued = p.in.pending
 		ff.mu.Lock()
-		ff.panes = append(ff.panes, &fakePane{id: id, pt: pt, scr: sc, p: p, argv: shell})
+		ff.panes = append(ff.panes, &fakePane{id: id, pt: pt, scr: sc, p: p, argv: shell, dir: dir})
 		ff.mu.Unlock()
 		return p, nil
 	}
@@ -405,6 +407,12 @@ func (s *fakeScreen) setClipboard(text string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.clip = text
+}
+
+func (s *fakeScreen) WorkDir() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.workDir
 }
 
 func (s *fakeScreen) TakeClipboard() string {

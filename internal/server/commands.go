@@ -116,6 +116,7 @@ func cmdKillPane(c *cmdCtx) (string, error) {
 		if p := w.panes[w.active]; p != nil {
 			// Close the pty; the output pump then ends and reports the exit
 			// through the normal reap path, same as a shell that exits itself.
+			p.closing.Store(true)
 			p.close()
 		}
 		return nil
@@ -162,6 +163,8 @@ func cmdKillWindow(c *cmdCtx) (string, error) {
 	}
 	victim := c.sess.windows[c.sess.cur]
 	c.sess.removeWindowAt(c.sess.cur)
+	victim.markClosing()
+	c.sess.opts.closed()
 	victim.closeAll()
 	return "", nil
 }
@@ -279,6 +282,10 @@ func cmdSendKeys(c *cmdCtx) (string, error) {
 		}
 		if target != nil && target.agent != nil {
 			target.agent.typed(data)
+		}
+		if target != nil {
+			target.typed = true
+			c.srv.touched.Store(true)
 		}
 		return nil
 	})

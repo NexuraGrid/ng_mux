@@ -139,6 +139,10 @@ type State struct {
 	// clipboard write from the app.
 	onClipboard func(text string)
 
+	// onWorkDir, when set, is called with the folder the shell reports (see
+	// WithWorkDirHook).
+	onWorkDir func(dir string)
+
 	// onGraphics, when set, is called with each kitty graphics command from
 	// the app: what follows the G in ESC _ G ... ESC \.
 	onGraphics func(cmd string)

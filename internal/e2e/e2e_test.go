@@ -101,6 +101,7 @@ func newHarnessOn(t *testing.T, session string) *harness {
 	t.Setenv("SHELL", "/bin/sh")
 	// The client runs in-process too: keep it off the developer's clipboard.
 	t.Setenv("SSH_CONNECTION", "e2e")
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 
 	ep := ipc.Endpoint{Name: "e2e-" + strings.ReplaceAll(t.Name(), "/", "_")}
 	ipc.Remove(ep)
@@ -738,6 +739,7 @@ func TestPanePixelSizeEndToEnd(t *testing.T) {
 // a cell, as seen from inside a pane.
 func TestMain(m *testing.M) {
 	runAsPane()
+	runAsDaemon()
 	if os.Getenv("NGMUX_E2E_WINSIZE") != "" {
 		ws, err := pty.GetsizeFull(os.Stdin)
 		if err != nil {

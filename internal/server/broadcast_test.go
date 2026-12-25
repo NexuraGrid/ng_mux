@@ -46,6 +46,8 @@ func (s *blockingScreen) Snapshot() vterm.Snapshot {
 	return sn
 }
 
+func (*blockingScreen) WorkDir() string { return "" }
+
 func (s *blockingScreen) Close() {}
 
 func (s *blockingScreen) SnapshotInto(dst *vterm.Snapshot) {

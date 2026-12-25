@@ -14,6 +14,8 @@
 //	set border-active-fg magenta
 //	set pane-titles off
 //	set confirm-kill off
+//	set restore-sessions off
+//	set restore-text off
 //	bind s split-vertical
 //	bind v split-horizontal
 //
@@ -51,6 +53,8 @@ type Config struct {
 	Theme            string            // palette name for all chrome (theme.Names); "" = chosen by the terminal
 	PaneTitles       bool              // a title line above each pane of a split window
 	AgentTasks       bool              // coding agents may give each other work without asking for each one
+	RestoreSessions  bool              // save the sessions and bring them back when the server starts
+	RestoreText      bool              // save the text of the panes too
 	ConfirmKill      bool              // ask before the default keys close a pane or window
 	Binds            map[string]string // key (single rune) -> command line (with its arguments)
 	Colours          map[string]int    // per-element colour key (see colourKeys) -> colour
@@ -73,8 +77,12 @@ func Default() Config {
 		SetClipboard: true,
 		PaneTitles:   true,
 		ConfirmKill:  true,
-		Binds:        map[string]string{},
-		Colours:      map[string]int{},
+
+		RestoreSessions: true,
+		RestoreText:     true,
+
+		Binds:   map[string]string{},
+		Colours: map[string]int{},
 	}
 }
 
@@ -319,6 +327,18 @@ func (c *Config) set(name, value string) error {
 			return err
 		}
 		c.AgentTasks = on
+	case "restore-sessions":
+		on, err := parseBool(value)
+		if err != nil {
+			return err
+		}
+		c.RestoreSessions = on
+	case "restore-text":
+		on, err := parseBool(value)
+		if err != nil {
+			return err
+		}
+		c.RestoreText = on
 	case "confirm-kill":
 		on, err := parseBool(value)
 		if err != nil {

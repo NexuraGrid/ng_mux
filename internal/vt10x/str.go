@@ -192,6 +192,17 @@ func (t *State) handleSTR() {
 			} else {
 				// TODO: redraw
 			}
+		case 7, 9: // the shell's folder; other uses of 9 are notifications
+			from := 1
+			if d == 9 {
+				if s.argString(1, "") != "9" {
+					break
+				}
+				from = 2
+			}
+			if t.onWorkDir != nil && !s.overflow && len(s.args) > from {
+				t.onWorkDir(strings.Trim(strings.Join(s.args[from:], ";"), `"`))
+			}
 		case 52: // clipboard: "52;<selection>;<base64>" sets it, "?" reads it
 			data := s.argString(2, "")
 			if t.onClipboard == nil || data == "" || data == "?" {

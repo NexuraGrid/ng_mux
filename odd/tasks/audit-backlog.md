@@ -19,6 +19,7 @@ Pending
 - Performance: B13 improved there too (`clear()` fills rows by copying; batched reads); more needs emulator rework.
 - Needs the user on real Windows: native clipboard, Alt+drag over nvim/micro, the modern theme on Server 2016.
 - Product: B14 (mouse capture default).
+- Done, not released: restore sessions after a restart, `odd/tasks/session-restore.md`.
 - Follow-ups from PR #39 (`odd/tasks/real-bugs-b17-b21.md`): harden `TestExecArgsKeepQuoting` (it also matches the echoed input); fd-based socket dir check for a misconfigured non-sticky base dir.
 
 ## Specs

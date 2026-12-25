@@ -30,11 +30,11 @@ func TestDefaultShellArgsReachPaneFactory(t *testing.T) {
 				mu   sync.Mutex
 				seen []string
 			)
-			factory := func(id layout.PaneID, cols, rows int, shell []string, hist int) (*pane, error) {
+			factory := func(id layout.PaneID, cols, rows int, shell []string, dir string, hist int) (*pane, error) {
 				mu.Lock()
 				seen = append(seen, strings.Join(shell, "|"))
 				mu.Unlock()
-				return inner(id, cols, rows, shell, hist)
+				return inner(id, cols, rows, shell, dir, hist)
 			}
 			sess, err := newSession("work", 80, 24, sessionOpts{
 				historyLimit:     100,
