@@ -347,6 +347,13 @@ func (w *window) adoptPane(p *pane, dir layout.Orientation, cols, rows int) erro
 	return nil
 }
 
+// markClosing notes that a command closes the whole window.
+func (w *window) markClosing() {
+	for _, p := range w.panes {
+		p.closing.Store(true)
+	}
+}
+
 func (w *window) closeAll() {
 	for id, p := range w.panes {
 		p.close()

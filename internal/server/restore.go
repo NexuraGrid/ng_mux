@@ -21,16 +21,21 @@ func (s *Server) restore(text bool) {
 	if s.store == nil {
 		return
 	}
+	s.store.DropClosed()
+	if !text {
+		defer s.store.DropTexts() // last, also from what is set aside here
+	}
 	err := errors.New("it made ngmux fail")
+	aside := s.store.SetAside
 	defer func() {
 		if err == nil {
 			return
 		}
-		dir, aerr := s.store.SetAside()
+		dir, aerr := aside()
 		if aerr != nil {
 			dir = aerr.Error()
 		}
-		s.log.Printf("the saved sessions could not be restored: %v (set aside: %s)", err, dir)
+		s.log.Printf("not all saved sessions could be restored: %v (set aside: %s)", err, dir)
 	}()
 	defer recoverAndLog(s.log.Printf, "restore sessions")
 
@@ -46,11 +51,8 @@ func (s *Server) restore(text bool) {
 			s.log.Printf("restore: %v", failed)
 		}
 	}
-	s.mu.Lock()
-	none := len(s.sessions) == 0
-	s.mu.Unlock()
-	if err = nil; none {
-		err = failed
+	if err = failed; len(s.restoredPanes) > 0 {
+		aside = s.store.CopyAside // the next save is without what failed
 	}
 	s.restoredFront = st.Front
 	if front := s.sessionByName(st.Front); front != nil {
@@ -68,10 +70,8 @@ func (s *Server) restoreSession(ss saved.Session, text bool) error {
 	for i, sw := range ss.Windows {
 		if err := s.restoreWindow(sess, sw, text); err != nil {
 			failed = fmt.Errorf("window %d: %w", i, err)
-			s.log.Printf("restore: session %q: %v", ss.Name, failed)
-			continue
 		}
-		if i == ss.Current {
+		if i == ss.Current && len(sess.windows) > 0 {
 			sess.cur = len(sess.windows) - 1
 		}
 	}
@@ -81,16 +81,21 @@ func (s *Server) restoreSession(ss saved.Session, text bool) error {
 		}
 		return failed
 	}
+	for _, w := range sess.windows {
+		for _, p := range w.panes {
+			s.restoredPanes = append(s.restoredPanes, p)
+		}
+	}
 	s.mu.Lock()
 	s.sessions[ss.Name] = sess
 	s.order = append(s.order, ss.Name)
 	s.mu.Unlock()
 	go sess.reap()
-	return nil
+	return failed
 }
 
 // restoreWindow adds a window like sw to sess, which nobody else uses yet. It
-// does without the panes that do not start, and fails if none does.
+// does without the panes that do not start, and returns an error for them.
 func (s *Server) restoreWindow(sess *session, sw saved.Window, text bool) error {
 	var ids []layout.PaneID
 	tree, err := restoredTree(sw.Layout, 0, func() layout.PaneID {
@@ -108,10 +113,13 @@ func (s *Server) restoreWindow(sess *session, sw saved.Window, text bool) error 
 	cols, rows := sess.cols, sess.contentRows()
 	rects := layout.Compute(tree, w.outerFor(cols, rows, len(ids)))
 	for i, id := range ids {
-		p, perr := s.restorePane(sess, id, rects[id], sw.Panes[i], text)
+		r := rects[id]
+		if sw.Zoomed && i == sw.Active && len(ids) > 1 {
+			r = w.full(cols, rows) // the width its lines were broken at
+		}
+		p, perr := s.restorePane(sess, id, r, sw.Panes[i], text)
 		if perr != nil {
 			err = fmt.Errorf("pane %d: %w", i, perr)
-			s.log.Printf("restore: session %q, window %q: %v", sess.name, sw.Name, err)
 			if left, _, rerr := layout.Remove(w.tree, id); rerr == nil {
 				w.tree = left
 			}
@@ -136,7 +144,7 @@ func (s *Server) restoreWindow(sess *session, sw saved.Window, text bool) error 
 	for _, p := range w.panes {
 		go p.pump(sess.reportExit)
 	}
-	return nil
+	return err
 }
 
 // maxLayoutDepth is far more than any screen has room for.
@@ -178,7 +186,7 @@ func (s *Server) restorePane(sess *session, id layout.PaneID, r layout.Rect, sp 
 		dir = ""
 	}
 	argv := sess.shellArgv()
-	resumed := false
+	resumed, gone := false, dir == "" && sp.Dir != ""
 	if a := sp.Agent; a != nil && dir != "" {
 		run := resumeArgv(a.Kind, a.Session)
 		self, err := os.Executable()
@@ -201,12 +209,18 @@ func (s *Server) restorePane(sess *session, id layout.PaneID, r layout.Rect, sp 
 	p, err := start(dir)
 	if err != nil && dir != home { // it may not be ours to enter any more
 		note = fmt.Sprintf("the folder %s cannot be used", printable(dir))
+		gone, resumed = true, false
+		argv = sess.shellArgv()
 		p, err = start(home)
 	}
 	if err != nil {
 		return nil, err
 	}
 	p.logf = sess.opts.logf
+	p.savedText = sp.Text
+	if gone || sp.Agent != nil && !resumed {
+		p.pending = &sp
+	}
 	if text && sp.Text != "" {
 		s.showSaved(p, sp.Text, note, max1(r.H))
 	}

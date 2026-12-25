@@ -183,12 +183,9 @@ func (s *Store) Save(st State) error {
 // SaveText stores the text of a pane under a key of letters, digits and dashes,
 // and returns the name to put in Pane.Text.
 func (s *Store) SaveText(key string, text []byte) (name string, err error) {
-	name = TextName(key)
+	name = key + textSuffix
 	return name, s.write(name, text)
 }
-
-// TextName is the name that SaveText gives a text.
-func TextName(key string) string { return key + textSuffix }
 
 // Text returns a pane's text and when it was saved.
 func (s *Store) Text(name string) ([]byte, time.Time, error) {
@@ -245,13 +242,22 @@ func (s *Store) Close() error {
 	return err
 }
 
-// Reopen undoes Close, unless another daemon saved its own sessions since.
+// Reopen undoes Close, unless another daemon started since: it dropped what was
+// closed, or saved its own sessions.
 func (s *Store) Reopen() error {
 	if s.Exists() {
 		return nil
 	}
-	return os.Rename(s.path(closedFile), s.path(layoutFile))
+	err := os.Rename(s.path(closedFile), s.path(layoutFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
+
+// DropClosed forgets sessions whose daemon ended between Close and Forget. A new
+// daemon calls it before it can close any of its own.
+func (s *Store) DropClosed() { _ = os.Remove(s.path(closedFile)) }
 
 // Forget ends what Close began. The texts stay if another daemon has the
 // folder by now: it deletes those it does not use.
@@ -278,6 +284,40 @@ func (s *Store) SetAside() (string, error) {
 		return "", err
 	}
 	return s.asideDir(), os.Rename(s.dir, s.asideDir())
+}
+
+// CopyAside is SetAside for sessions that are partly in use: they also stay.
+func (s *Store) CopyAside() (string, error) {
+	if err := os.RemoveAll(s.asideDir()); err != nil {
+		return "", err
+	}
+	aside := &Store{dir: s.asideDir()}
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range entries {
+		b, err := os.ReadFile(s.path(e.Name()))
+		if err == nil {
+			err = aside.write(e.Name(), b)
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	return aside.dir, nil
+}
+
+// DropTexts deletes the text of every pane, also of what was set aside.
+func (s *Store) DropTexts() {
+	for _, dir := range []string{s.dir, s.asideDir()} {
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			if name := e.Name(); strings.HasSuffix(name, textSuffix) || strings.HasSuffix(name, tmpSuffix) {
+				_ = os.Remove(filepath.Join(dir, name))
+			}
+		}
+	}
 }
 
 // Delete removes everything that was ever saved.

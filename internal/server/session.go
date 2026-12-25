@@ -38,6 +38,10 @@ type sessionOpts struct {
 	// tests inject a fake so session/window logic runs without a real shell.
 	newPane paneFactory
 
+	// touched tells the server that the user typed, and saveSoon that panes were
+	// closed by a command. Nil-safe, see use and closed.
+	touched, saveSoon func()
+
 	// wake asks the server to paint now rather than at its next tick. Nil-safe.
 	wake func()
 
@@ -47,6 +51,20 @@ type sessionOpts struct {
 	// Server.log.Printf; nil-safe, so it can be left unset in tests that
 	// don't care about this output.
 	logf func(format string, args ...any)
+}
+
+func (o *sessionOpts) use() {
+	if o.touched != nil {
+		o.touched()
+	}
+}
+
+// closed notes that a command closed panes, which are marked as closing.
+func (o *sessionOpts) closed() {
+	o.use()
+	if o.saveSoon != nil {
+		o.saveSoon()
+	}
 }
 
 // session is a named workspace holding an ordered list of windows, one of
@@ -381,6 +399,9 @@ func (s *session) reapOne(p *pane) (empty bool) {
 		// closed pane instead of waiting for the survivor to emit output.
 		s.needsRepaint = true
 	}
+	if p.closing.Load() {
+		s.opts.closed()
+	}
 	return len(s.windows) == 0
 }
 
@@ -453,6 +474,10 @@ func (s *session) routeInput(data []byte) (p *pane, inCopy bool, yanked string, 
 	defer s.mu.Unlock()
 	if w := s.current(); w != nil {
 		p = w.panes[w.active]
+	}
+	if p != nil && len(data) > 0 && data[0] != 0x1b { // terminals send some of those by themselves
+		p.typed = true
+		s.opts.use()
 	}
 	if p == nil || p.copy == nil {
 		if p != nil && p.agent != nil {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/MauricioJC3/ng_mux/internal/layout"
 	"github.com/MauricioJC3/ng_mux/internal/ptyx"
+	"github.com/MauricioJC3/ng_mux/internal/saved"
 	"github.com/MauricioJC3/ng_mux/internal/vterm"
 )
 
@@ -92,6 +93,17 @@ type pane struct {
 	// promptDir is the folder last seen in a prompt (see promptDir). Guarded by
 	// the session's mu.
 	promptDir string
+
+	// closing is set when a command closes the pane: its end is the user's wish.
+	closing atomic.Bool
+	// typed is whether the user typed in the pane. Guarded by the session's mu.
+	typed bool
+	// savedText names the text on the disk that the pane was restored with, and
+	// pending is what of it could not be brought back: its folder is not there or
+	// its agent did not start. That stays saved, for the next time. Both are set
+	// before anyone else sees the pane.
+	savedText string
+	pending   *saved.Pane
 
 	// onOutput, when set, is called after each piece of output has been fed to
 	// the emulator. Set by the session before pump starts.

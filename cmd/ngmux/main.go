@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/MauricioJC3/ng_mux/internal/client"
+	"github.com/MauricioJC3/ng_mux/internal/config"
 	"github.com/MauricioJC3/ng_mux/internal/ipc"
 	"github.com/MauricioJC3/ng_mux/internal/protocol"
 	"github.com/MauricioJC3/ng_mux/internal/ptyx"
@@ -238,6 +239,9 @@ func dialServer(ep ipc.Endpoint, noServer string) (net.Conn, error) {
 
 // hasSaved reports whether a server on ep would bring sessions back.
 func hasSaved(ep ipc.Endpoint) bool {
+	if cfg, _ := config.Load(); !cfg.RestoreSessions {
+		return false
+	}
 	store, err := saved.Open(ep.Name)
 	return err == nil && store.Exists()
 }

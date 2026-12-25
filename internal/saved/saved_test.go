@@ -111,6 +111,10 @@ func TestCloseReopenForget(t *testing.T) {
 		t.Fatalf("Forget deleted the sessions of another daemon: %v", err)
 	}
 	_ = s.Close()
+	s.DropClosed()
+	if err := s.Reopen(); err != nil || s.Exists() {
+		t.Errorf("what was dropped came back: %v", err)
+	}
 	_ = s.Forget()
 	if entries, _ := os.ReadDir(s.dir); len(entries) != 0 {
 		t.Errorf("left after Forget: %v", entries)

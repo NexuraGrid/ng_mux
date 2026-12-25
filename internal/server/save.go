@@ -59,20 +59,36 @@ func notifyStop(sigs chan<- os.Signal) {
 
 // saver saves the sessions of a server. One goroutine uses it.
 type saver struct {
-	srv  *Server
-	text bool   // save what the panes show
-	run  string // tells the texts of this daemon from those it restored
+	srv *Server
+	run string // tells the texts of this daemon from those it restored
+	// text is whether to save what the panes show.
+	text bool
 
 	last     saved.State
-	panes    map[uint64]bool // those in last
-	written  map[uint64]bool // those with a text on the disk
+	held     map[held]*pane    // what last has
+	missing  map[held]bool     // what was gone the last time, but is still in last
+	names    map[uint64]string // the text on the disk of each pane
 	lastText time.Time
-	lossSeen bool
 	lastErr  string
 }
 
+// held is something that must not get lost by accident: a pane, or with session
+// the conversation in it.
+type held struct {
+	uid     uint64
+	session string
+}
+
 func newSaver(srv *Server, text bool) *saver {
-	return &saver{srv: srv, text: text, run: strconv.FormatInt(time.Now().UnixNano(), 36), written: make(map[uint64]bool)}
+	k := &saver{srv: srv, text: text, run: strconv.FormatInt(time.Now().UnixNano(), 36),
+		held: make(map[held]*pane), names: make(map[uint64]string)}
+	for _, p := range srv.restoredPanes {
+		k.held[held{uid: p.uid}] = p
+		if text && p.savedText != "" {
+			k.names[p.uid] = p.savedText
+		}
+	}
+	return k
 }
 
 // loop saves until the server ends, and reports whether a signal ended it.
@@ -87,18 +103,45 @@ func (k *saver) loop(sigs <-chan os.Signal) (signalled bool) {
 			k.srv.quit()
 			<-k.srv.done
 			return true
+		case <-k.srv.saveSoon:
+			k.save(false, false)
 		case <-t.C:
 			k.save(time.Since(k.lastText) >= k.srv.saveTimes.text, false)
 		}
 	}
 }
 
+// brokenRestore reports whether nobody has used what was restored yet, so that
+// what ended of it did so by itself.
+func (k *saver) brokenRestore() bool {
+	return len(k.srv.restoredPanes) > 0 && !k.srv.touched.Load()
+}
+
+// unsure reports whether something is gone from now that the user may not have
+// closed. When a machine goes down its shells and agents end too, some before
+// this daemon. So what no command closed has to be gone twice in a row.
+func (k *saver) unsure(now captured, sure bool) bool {
+	missing := make(map[held]bool)
+	for h, p := range k.held {
+		if now.held[h] == nil && !p.closing.Load() {
+			missing[h] = true
+		}
+	}
+	before := k.missing
+	k.missing = missing
+	if len(missing) > 0 && k.brokenRestore() {
+		return true
+	}
+	for h := range missing {
+		if !sure && !before[h] {
+			return true
+		}
+	}
+	return false
+}
+
 // save writes what changed since the last time, the text of the panes only if
-// texts is set.
-//
-// When a machine goes down its shells end too, some before this daemon. That is
-// not the user closing panes, so a pane that is gone counts only when it still is
-// the next time, unless sure is set.
+// texts is set. sure says that the machine is not going down (see unsure).
 func (k *saver) save(texts, sure bool) {
 	defer recoverAndLog(k.srv.log.Printf, "save sessions")
 	if k.srv.store == nil || !sure && machineStopping() {
@@ -108,41 +151,38 @@ func (k *saver) save(texts, sure bool) {
 	if len(now.state.Sessions) == 0 {
 		return
 	}
-	lost := false
-	for uid := range k.panes {
-		lost = lost || !now.panes[uid]
-	}
-	if lost && !sure && !k.lossSeen {
-		k.lossSeen = true
+	if k.unsure(now, sure) {
 		for _, t := range now.texts {
 			t.pane.unsaved.Store(true)
 		}
 		return
 	}
-	k.lossSeen = false
+	k.missing = nil
 
 	var failed error
 	for _, t := range now.texts {
-		if _, err := k.srv.store.SaveText(k.key(t.pane.uid), render.Text(t.view, savedLines)); err != nil {
+		name, err := k.srv.store.SaveText(k.key(t.pane.uid), render.Text(t.view, savedLines))
+		if err != nil { // the text from before stays, and stays named
 			t.pane.unsaved.Store(true)
 			failed = err
 			continue
 		}
-		k.written[t.pane.uid] = true
+		k.names[t.pane.uid] = name
 	}
+	now.nameTexts(k.names)
 	if !reflect.DeepEqual(now.state, k.last) {
 		if err := k.srv.store.Save(now.state); err != nil {
 			failed = err
 		} else {
-			k.last, k.panes = now.state, now.panes
+			k.last, k.held = now.state, now.held
 		}
 	}
 	if texts {
 		k.lastText = time.Now()
 	}
-	for uid := range k.written {
-		if !now.panes[uid] {
-			delete(k.written, uid)
+	for uid := range k.names {
+		if now.held[held{uid: uid}] == nil {
+			delete(k.names, uid)
 		}
 	}
 	k.report(failed)
@@ -160,12 +200,12 @@ func (k *saver) report(err error) {
 	k.lastErr = text
 }
 
-// close notes that the last session ended.
+// close notes that the last session ended. What was restored and ended before
+// anyone used it stays saved.
 func (k *saver) close() {
-	if k.srv.store == nil {
-		return
+	if k.srv.store != nil && !k.brokenRestore() {
+		k.report(k.srv.store.Close())
 	}
-	k.report(k.srv.store.Close())
 }
 
 // forget deletes what was saved, once it is clear that the last session did not
@@ -174,12 +214,21 @@ func (k *saver) forget(sigs <-chan os.Signal) {
 	if k.srv.store == nil {
 		return
 	}
-	stopping := false
-	select {
-	case <-sigs:
-		stopping = true
-	case <-time.After(k.srv.saveTimes.closing):
-		stopping = machineStopping()
+	if k.brokenRestore() {
+		k.srv.log.Printf("the restored sessions ended before anyone used them: they stay saved")
+		return
+	}
+	stopping, asked := false, true
+	for _, p := range k.held {
+		asked = asked && p.closing.Load()
+	}
+	if !asked {
+		select {
+		case <-sigs:
+			stopping = true
+		case <-time.After(k.srv.saveTimes.closing):
+			stopping = machineStopping()
+		}
 	}
 	if stopping {
 		k.report(k.srv.store.Reopen())
@@ -193,8 +242,22 @@ func (k *saver) key(uid uint64) string { return fmt.Sprintf("%s-%d", k.run, uid)
 // captured is the sessions at one instant.
 type captured struct {
 	state saved.State
-	panes map[uint64]bool
+	held  map[held]*pane
+	uids  []uint64 // of the panes, in the order they have in state
 	texts []paneView
+}
+
+// nameTexts fills in the text of each pane.
+func (c *captured) nameTexts(names map[uint64]string) {
+	i := 0
+	for _, s := range c.state.Sessions {
+		for _, w := range s.Windows {
+			for j := range w.Panes {
+				w.Panes[j].Text = names[c.uids[i]]
+				i++
+			}
+		}
+	}
 }
 
 // paneView is a pane whose text has to be saved.
@@ -212,7 +275,7 @@ func (k *saver) capture(texts bool) captured {
 	}
 	s.mu.Unlock()
 
-	c := captured{state: saved.State{Version: saved.Version}, panes: make(map[uint64]bool)}
+	c := captured{state: saved.State{Version: saved.Version}, held: make(map[held]*pane)}
 	var typed int64 = -1
 	for _, sess := range sessions {
 		one := k.captureSession(sess, texts, &c)
@@ -241,8 +304,9 @@ func (k *saver) captureSession(sess *session, texts bool, c *captured) saved.Ses
 			if id == w.active {
 				sw.Active = i
 			}
-			c.panes[p.uid] = true
-			if texts && (!k.written[p.uid] || p.unsaved.Load()) {
+			c.held[held{uid: p.uid}] = p
+			c.uids = append(c.uids, p.uid)
+			if texts && (k.text && k.names[p.uid] == "" || p.unsaved.Load()) {
 				p.unsaved.Store(false) // before Freeze: what comes later is for the next time
 				view := p.vt.Freeze()
 				if runtime.GOOS == "windows" {
@@ -252,7 +316,11 @@ func (k *saver) captureSession(sess *session, texts bool, c *captured) saved.Ses
 					c.texts = append(c.texts, paneView{p, view})
 				}
 			}
-			sw.Panes = append(sw.Panes, k.capturePane(p, texts))
+			sp := capturePane(p)
+			if a := sp.Agent; a != nil {
+				c.held[held{p.uid, a.Session}] = p
+			}
+			sw.Panes = append(sw.Panes, sp)
 		}
 		if len(sw.Panes) > 0 {
 			out.Windows = append(out.Windows, sw)
@@ -261,11 +329,13 @@ func (k *saver) captureSession(sess *session, texts bool, c *captured) saved.Ses
 	return out
 }
 
-func (k *saver) capturePane(p *pane, texts bool) saved.Pane {
-	sp := saved.Pane{Dir: p.dir()}
-	if k.text && (texts || k.written[p.uid]) {
-		sp.Text = saved.TextName(k.key(p.uid))
+// capturePane is what is saved of a pane but its text. Caller holds the
+// session's mu.
+func capturePane(p *pane) saved.Pane {
+	if was := p.pending; was != nil && p.agent == nil && (was.Agent != nil || !p.typed) {
+		return saved.Pane{Dir: was.Dir, Agent: was.Agent}
 	}
+	sp := saved.Pane{Dir: p.dir()}
 	if a := p.agent; a != nil && a.state != agentExited && resumeArgv(a.kind, a.session) != nil {
 		sp.Agent = &saved.Agent{Name: a.name, Named: a.named, Kind: a.kind, Session: a.session,
 			Account: a.account, Role: a.role, TakesTasks: a.accepts}

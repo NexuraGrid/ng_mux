@@ -255,7 +255,7 @@ func TestLastSessionClosed(t *testing.T) {
 			_, _ = srv.getOrCreateSession("0")
 			keep := newSaver(srv, true)
 			keep.save(true, false)
-			srv.killSession("0")
+			_ = panesOf(srv.sessionByName("0"))[0].pt.Close()
 			if <-srv.done; !srv.emptied {
 				t.Fatal("the server does not know why it ends")
 			}
@@ -420,3 +420,287 @@ func itoa(uid uint64) string { return strconv.FormatUint(uid, 10) }
 type pidPty struct{ *fakePty }
 
 func (pidPty) Pid() int { return os.Getpid() }
+
+// onDisk counts the windows and panes that a new daemon would bring back.
+func onDisk(t *testing.T, srv *Server) (windows, panes int) {
+	t.Helper()
+	st, err := srv.store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st == nil {
+		return 0, 0
+	}
+	for _, s := range st.Sessions {
+		windows += len(s.Windows)
+		for _, w := range s.Windows {
+			panes += len(w.Panes)
+		}
+	}
+	return windows, panes
+}
+
+func TestShellsThatEndAfterRestoreLoseNothing(t *testing.T) {
+	stateHome(t)
+	srv, _, _ := savingServer(t)
+	_, _ = srv.getOrCreateSession("0")
+	exec(t, srv, "split-window")
+	newSaver(srv, true).save(true, true)
+
+	for _, all := range []bool{true, false} {
+		again, _, _ := savingServer(t)
+		again.saveTimes.closing = time.Millisecond
+		again.restore(true)
+		keep := newSaver(again, true)
+		sess := again.sessionByName("0")
+		for i, p := range panesOf(sess) {
+			if all || i == 0 {
+				_ = p.pt.Close()
+			}
+		}
+		if all {
+			<-again.done
+			keep.close()
+			keep.forget(nil)
+		} else {
+			waitFor(t, func() bool { return len(panesOf(sess)) == 1 }, time.Second)
+			for range 3 {
+				keep.save(true, false)
+			}
+			keep.save(true, true)
+		}
+		if _, panes := onDisk(t, again); panes != 2 {
+			t.Errorf("all=%v: %d panes are left", all, panes)
+		}
+		if !all { // the user takes it as it is
+			sess.input([]byte("ls\r"))
+			keep.save(true, false)
+			keep.save(true, false)
+			if _, panes := onDisk(t, again); panes != 1 {
+				t.Errorf("used, it still has %d panes saved", panes)
+			}
+		}
+	}
+}
+
+func TestFailedTextKeepsTheOldOne(t *testing.T) {
+	stateHome(t)
+	srv, _, _ := savingServer(t)
+	_, _ = srv.getOrCreateSession("0")
+	panesOf(srv.sessionByName("0"))[0].feed([]byte("PRECIOUS"))
+	newSaver(srv, true).save(true, true)
+
+	again, _, logs := savingServer(t)
+	again.restore(true)
+	keep := newSaver(again, true)
+	// A folder in the place of the new text makes writing it fail.
+	p := panesOf(again.sessionByName("0"))[0]
+	files, _ := filepath.Glob(filepath.Join(os.Getenv("XDG_STATE_HOME"), "ngmux", "*", "sessions.json"))
+	block := filepath.Join(filepath.Dir(files[0]), keep.key(p.uid)+".txt")
+	if err := os.MkdirAll(filepath.Join(block, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p.unsaved.Store(true)
+	exec(t, again, "rename-window other")
+	keep.save(true, true)
+	if !strings.Contains(logs.String(), "could not be saved") {
+		t.Fatalf("log: %s", logs)
+	}
+	last, _, _ := savingServer(t)
+	last.restore(true)
+	sess := last.sessionByName("0")
+	if got := shown(panesOf(sess)[0]); !strings.Contains(got, "PRECIOUS") || sess.windows[0].name != "other" {
+		t.Errorf("window %q shows %q", sess.windows[0].name, got)
+	}
+	_ = os.RemoveAll(block)
+	keep.save(true, true)
+	if keep.names[p.uid] != filepath.Base(block) {
+		t.Error("it is not saved once there is room again")
+	}
+}
+
+func TestPartialRestoreIsSetAsideToo(t *testing.T) {
+	stateHome(t)
+	srv, _, _ := savingServer(t)
+	_, _ = srv.getOrCreateSession("0")
+	exec(t, srv, "new-window")
+	panesOf(srv.sessionByName("0"))[1].feed([]byte("PRECIOUS"))
+	newSaver(srv, true).save(true, true)
+
+	again, _, logs := savingServer(t)
+	start := again.opts.newPane
+	again.opts.newPane = func(id layout.PaneID, cols, rows int, shell []string, dir string, hist int) (*pane, error) {
+		if id == 2 {
+			return nil, syscall.EAGAIN
+		}
+		return start(id, cols, rows, shell, dir, hist)
+	}
+	again.restore(true)
+	newSaver(again, true).save(true, true)
+	if windows, _ := onDisk(t, again); windows != 1 {
+		t.Fatalf("%d windows", windows)
+	}
+	found := false
+	texts, _ := filepath.Glob(filepath.Join(os.Getenv("XDG_STATE_HOME"), "ngmux", "*.bad", "*.txt"))
+	for _, f := range texts {
+		b, _ := os.ReadFile(f)
+		found = found || strings.Contains(string(b), "PRECIOUS")
+	}
+	if !found || !strings.Contains(logs.String(), "set aside") {
+		t.Errorf("what failed is lost; log: %s", logs)
+	}
+}
+
+func TestEachLossIsConfirmed(t *testing.T) {
+	stateHome(t)
+	srv, ff, _ := savingServer(t)
+	_, _ = srv.getOrCreateSession("0")
+	for range 3 {
+		exec(t, srv, "new-window")
+	}
+	keep := newSaver(srv, true)
+	keep.save(true, false)
+	end := func(left int, ids ...layout.PaneID) {
+		for _, id := range ids {
+			_ = ff.byID(id).pt.Close()
+		}
+		waitFor(t, func() bool { return len(panesOf(srv.sessionByName("0"))) == left }, time.Second)
+		keep.save(false, false)
+	}
+	end(3, 1)
+	end(1, 2, 3) // the machine goes down now
+	if windows, _ := onDisk(t, srv); windows != 4 {
+		t.Errorf("%d windows are saved", windows)
+	}
+	keep.save(false, false)
+	if windows, _ := onDisk(t, srv); windows != 1 {
+		t.Errorf("%d windows are saved in the end", windows)
+	}
+}
+
+func TestCommandsCloseForGood(t *testing.T) {
+	stateHome(t)
+	srv, _, _ := savingServer(t)
+	srv.saveTimes.closing = time.Minute
+	for _, name := range []string{"a", "b"} {
+		_, _ = srv.getOrCreateSession(name)
+	}
+	exec(t, srv, "split-window -t a")
+	exec(t, srv, "new-window -t a")
+	keep := newSaver(srv, true)
+	keep.save(true, false)
+	for _, c := range []struct {
+		line           string
+		windows, panes int
+	}{{"kill-window -t a", 2, 3}, {"kill-pane -t a", 2, 2}, {"kill-session -t b", 1, 1}} {
+		exec(t, srv, c.line)
+		select {
+		case <-srv.saveSoon:
+		case <-time.After(time.Second):
+			t.Fatalf("%s: the saver is not told", c.line)
+		}
+		waitFor(t, func() bool {
+			keep.missing = nil // only the first look counts
+			keep.save(false, false)
+			w, p := onDisk(t, srv)
+			return w == c.windows && p == c.panes
+		}, time.Second)
+	}
+	exec(t, srv, "kill-session -t a")
+	<-srv.done
+	sigs := make(chan os.Signal, 1)
+	sigs <- syscall.SIGTERM
+	keep.close()
+	keep.forget(sigs)
+	if srv.store.Exists() {
+		t.Error("a session that was killed comes back")
+	}
+}
+
+func TestAgentLossIsConfirmed(t *testing.T) {
+	stateHome(t)
+	srv, _, _ := savingServer(t)
+	_, _ = srv.getOrCreateSession("0")
+	uid := itoa(panesOf(srv.sessionByName("0"))[0].uid)
+	args := []string{"--pane", uid, "--kind", "claude", "--session", "abc", "--state"}
+	_ = srv.agentReport(append(args, "idle"))
+	keep := newSaver(srv, true)
+	keep.save(true, false)
+	_ = srv.agentReport(append(args, "exited")) // Claude Code says so in a shutdown too
+	saved := func() bool {
+		st, _ := srv.store.Load()
+		return st.Sessions[0].Windows[0].Panes[0].Agent != nil
+	}
+	if keep.save(false, false); !saved() {
+		t.Error("the conversation is dropped at once")
+	}
+	if keep.save(false, false); saved() {
+		t.Error("the conversation that ended is still saved")
+	}
+}
+
+func TestWhatIsNotThereYetStaysSaved(t *testing.T) {
+	stateHome(t)
+	dir := filepath.Join(t.TempDir(), "mount")
+	_ = os.Mkdir(dir, 0o700)
+	srv, _, _ := savingServer(t)
+	_, _ = srv.getOrCreateSession("0")
+	exec(t, srv, "split-window")
+	p := panesOf(srv.sessionByName("0"))
+	_ = srv.agentReport([]string{"--pane", itoa(p[0].uid), "--kind", "claude", "--session", "abc", "--state", "idle", "--dir", dir})
+	p[1].feed([]byte("\x1b]7;file://" + dir + "\x07"))
+	newSaver(srv, true).save(true, true)
+
+	_ = os.Remove(dir)
+	without, _, _ := savingServer(t)
+	without.restore(true)
+	exec(t, without, "send-keys -t 0:0.0 ls")
+	newSaver(without, true).save(true, true)
+
+	_ = os.Mkdir(dir, 0o700)
+	again, ff, _ := savingServer(t)
+	again.restore(true)
+	if got := launched(t, ff.byID(1)); !reflect.DeepEqual(got, []string{"claude", "--resume", "abc"}) {
+		t.Errorf("started %q", got)
+	}
+	if got := ff.byID(2).dir; got != dir {
+		t.Errorf("started in %q", got)
+	}
+}
+
+func TestTextOffAlsoCleansWhatWasSetAside(t *testing.T) {
+	stateHome(t)
+	srv, _, _ := savingServer(t)
+	_, _ = srv.getOrCreateSession("0")
+	panesOf(srv.sessionByName("0"))[0].feed([]byte("s3cret"))
+	newSaver(srv, true).save(true, true)
+	files, _ := filepath.Glob(filepath.Join(os.Getenv("XDG_STATE_HOME"), "ngmux", "*", "sessions.json"))
+	_ = os.WriteFile(files[0], []byte("{"), 0o600)
+	again, _, _ := savingServer(t)
+	again.restore(false)
+	texts, _ := filepath.Glob(filepath.Join(os.Getenv("XDG_STATE_HOME"), "ngmux", "*", "*.txt"))
+	if len(texts) != 0 {
+		t.Errorf("left: %v", texts)
+	}
+}
+
+func TestZoomedTextKeepsItsLines(t *testing.T) {
+	stateHome(t)
+	srv, _, _ := savingServer(t)
+	_, _ = srv.getOrCreateSession("0")
+	srv.sessionByName("0").resize(120, 40, 0, 0)
+	exec(t, srv, "split-window -h")
+	exec(t, srv, "resize-pane -Z")
+	line := strings.Repeat("x", 100)
+	panesOf(srv.sessionByName("0"))[1].feed([]byte(line + "\r\n"))
+	newSaver(srv, true).save(true, true)
+	again, _, _ := savingServer(t)
+	again.restore(true)
+	view := panesOf(again.sessionByName("0"))[1].vt.Freeze()
+	for i := range view.Lines() {
+		if rowText(view.Line(i)) == line {
+			return
+		}
+	}
+	t.Errorf("the line is broken: %q", paneText(view, 0))
+}

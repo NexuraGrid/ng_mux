@@ -76,6 +76,12 @@ type Server struct {
 	// restoredFront is the session that was used last before the restart.
 	// Written before ready is closed.
 	restoredFront string
+	// restoredPanes are those brought back, also written before ready is closed.
+	// Until touched, which the user's first key or closing sets, one of them that
+	// ends does so by itself: a shell that cannot start, say.
+	restoredPanes []*pane
+	touched       *atomic.Bool
+	saveSoon      chan struct{} // asks the saver not to wait for its next turn
 
 	imgs atomic.Int32  // attached clients whose terminal shows images
 	wake chan struct{} // asks broadcastLoop for a frame before the next tick
@@ -105,9 +111,20 @@ func newServer(ep ipc.Endpoint, initCols, initRows int, logger *log.Logger, opts
 		default:
 		}
 	}
+	touched := new(atomic.Bool)
+	soon := make(chan struct{}, 1)
+	opts.touched = func() { touched.Store(true) }
+	opts.saveSoon = func() {
+		select {
+		case soon <- struct{}{}:
+		default:
+		}
+	}
 	ready := make(chan struct{})
 	close(ready) // Run opens it while it brings sessions back
 	return &Server{
+		touched:    touched,
+		saveSoon:   soon,
 		ready:      ready,
 		closed:     make(chan struct{}),
 		saveTimes:  defaultSaveTimes,
@@ -398,8 +415,14 @@ func (s *Server) killSession(name string) {
 	sess := s.sessions[name]
 	s.mu.Unlock()
 	if sess != nil {
+		sess.mu.Lock()
+		for _, w := range sess.windows {
+			w.markClosing()
+		}
+		sess.mu.Unlock()
 		sess.shutdown()
 		s.sessionEmptied(name)
+		s.opts.closed()
 	}
 }
 
