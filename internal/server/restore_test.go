@@ -86,7 +86,7 @@ func TestSessionsComeBack(t *testing.T) {
 		t.Fatalf("%d panes", len(panes))
 	}
 	panes[1].feed([]byte("$ make\r\n\x1b[31merror 7\x1b[0m\r\n"))
-	panes[0].feed([]byte("\x1b]7;file://" + filepath.ToSlash(src) + "\x07"))
+	panes[0].feed([]byte("\x1b]9;9;" + src + "\x07"))
 	keep := newSaver(srv, true)
 	keep.save(true, true)
 	want := keep.last
@@ -104,7 +104,7 @@ func TestSessionsComeBack(t *testing.T) {
 			for _, w := range s.Windows {
 				for i := range w.Panes {
 					w.Panes[i].Text = ""
-					if w.Panes[i].Dir != filepath.ToSlash(src) {
+					if w.Panes[i].Dir != src {
 						w.Panes[i].Dir = ""
 					}
 				}
@@ -123,7 +123,7 @@ func TestSessionsComeBack(t *testing.T) {
 	if !strings.Contains(text, "$ make\nerror 7\n") || !strings.Contains(text, "ngmux restored this pane, saved 20") {
 		t.Errorf("the pane shows %q", text)
 	}
-	if fp := ff.byID(1); fp.dir != filepath.ToSlash(src) || !reflect.DeepEqual(fp.argv, []string{"/bin/fakesh"}) {
+	if fp := ff.byID(1); fp.dir != src || !reflect.DeepEqual(fp.argv, []string{"/bin/fakesh"}) {
 		t.Errorf("started %q in %q", fp.argv, fp.dir)
 	}
 	home, _ := os.UserHomeDir()
@@ -648,7 +648,7 @@ func TestWhatIsNotThereYetStaysSaved(t *testing.T) {
 	exec(t, srv, "split-window")
 	p := panesOf(srv.sessionByName("0"))
 	_ = srv.agentReport([]string{"--pane", itoa(p[0].uid), "--kind", "claude", "--session", "abc", "--state", "idle", "--dir", dir})
-	p[1].feed([]byte("\x1b]7;file://" + dir + "\x07"))
+	p[1].feed([]byte("\x1b]9;9;" + dir + "\x07"))
 	newSaver(srv, true).save(true, true)
 
 	_ = os.Remove(dir)
