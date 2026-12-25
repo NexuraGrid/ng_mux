@@ -50,6 +50,7 @@ func (t *Term) newEmulator(cols, rows int) vt10x.Terminal {
 		vt10x.WithSyncHook(t.onSync),
 		vt10x.WithClipboardHook(t.onClipboard),
 		vt10x.WithGraphicsHook(t.onGraphics),
+		vt10x.WithWorkDirHook(t.onWorkDir),
 	}
 	if reply := t.queueWriter(); reply != nil {
 		opts = append(opts, vt10x.WithWriter(reply))
@@ -197,6 +198,9 @@ type Term struct {
 	// clip is guarded by mu.
 	clip    string
 	hasClip atomic.Bool
+
+	// workDir is the folder the shell last said it is in. Guarded by mu.
+	workDir string
 
 	// gfx holds the images the app sent (see graphics.go).
 	gfx graphics

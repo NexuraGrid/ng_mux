@@ -67,6 +67,16 @@ type TerminalInfo struct {
 	onSync      func(on bool)
 	onClipboard func(text string)
 	onGraphics  func(cmd string)
+	onWorkDir   func(dir string)
+}
+
+// WithWorkDirHook registers a hook called with the folder that the shell says it
+// is in: a file URL (OSC 7) or a path (OSC 9;9). It runs inside Write with the
+// terminal locked.
+func WithWorkDirHook(fn func(dir string)) TerminalOption {
+	return func(info *TerminalInfo) {
+		info.onWorkDir = fn
+	}
 }
 
 // WithClipboardHook registers a hook called with the decoded text of each
