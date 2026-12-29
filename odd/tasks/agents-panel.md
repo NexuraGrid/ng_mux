@@ -15,7 +15,7 @@ Branch: `feat/agents-panel`, from main `3d663bd`. Delivery: ask-on-risk. Tests: 
 
 | ID | Specs | Route | Status |
 |----|-------|-------|--------|
-| T1 Panel redesign | S1-S4 | inline | done: RED then GREEN in `internal/client/agents_test.go`, `go test -race ./...` |
+| T1 Panel redesign | S1-S4 | inline | done: RED then GREEN in `internal/client/agents_test.go`, `go test -race ./...`, commit 6ed239a |
 | T2 Send a task from the panel | S5 | inline | open |
 
 ## Log
