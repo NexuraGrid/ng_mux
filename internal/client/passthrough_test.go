@@ -103,6 +103,10 @@ func TestF12InsideChunk(t *testing.T) {
 		"pass:on",
 		`input:"c\x02d"`,
 	}
+	// Whether "a" and "b" go out in one message depends on timing.
+	if len(got) > 1 && got[0] == `input:"a"` && got[1] == `input:"b"` {
+		got = append([]string{`input:"ab"`}, got[2:]...)
+	}
 	if !equalEvents(got, want) {
 		t.Fatalf("events = %q, want %q", got, want)
 	}
