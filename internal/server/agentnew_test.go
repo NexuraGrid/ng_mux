@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -29,6 +30,9 @@ func specOf(t testing.TB, fp *fakePane) (spec launch.Spec) {
 	}
 	return spec
 }
+
+// rootDir is a folder that is absolute on every system; "/" is not one on Windows.
+var rootDir = filepath.VolumeName(os.TempDir()) + string(filepath.Separator)
 
 func agentNamed(t testing.TB, srv *Server, name string) protocol.AgentInfo {
 	t.Helper()
@@ -97,15 +101,15 @@ func TestAgentNewFromAgent(t *testing.T) {
 	}
 
 	for i := 0; len(agentsOf(t, srv)) < maxAgents; i++ {
-		exec(t, srv, fmt.Sprintf("agent new n%d --kind claude --dir / --pane %d", i, a.p.uid))
+		exec(t, srv, fmt.Sprintf("agent new n%d --kind claude --dir '"+rootDir+"' --pane %d", i, a.p.uid))
 	}
-	execErr(t, srv, fmt.Sprintf("agent new more --kind claude --dir / --pane %d", a.p.uid), "ask the user")
-	exec(t, srv, "agent new more --kind claude --dir /")
+	execErr(t, srv, fmt.Sprintf("agent new more --kind claude --dir '"+rootDir+"' --pane %d", a.p.uid), "ask the user")
+	exec(t, srv, "agent new more --kind claude --dir '"+rootDir+"'")
 }
 
 func TestAgentNameIsFreeOnceItEnds(t *testing.T) {
 	srv, ff, _ := setupSession(t)
-	line := "agent new api --kind claude --dir / --role backend"
+	line := "agent new api --kind claude --dir '" + rootDir + "' --role backend"
 	exec(t, srv, line)
 	fp := ff.last()
 	report(t, srv, fp, "--kind claude --session a --state idle")
@@ -126,16 +130,16 @@ func TestAgentNameIsFreeOnceItEnds(t *testing.T) {
 
 func TestAgentNewErrors(t *testing.T) {
 	srv, ff, _ := setupSession(t)
-	exec(t, srv, "agent new api --kind claude --dir /")
+	exec(t, srv, "agent new api --kind claude --dir '"+rootDir+"'")
 	n := ff.count()
 	for line, want := range map[string]string{
-		"agent new --kind claude --dir /":                                       "one name",
-		"agent new api --kind claude --dir /":                                   "already exists",
-		"agent new x --kind vim --dir /":                                        "cannot start",
-		"agent new x --kind claude --dir /no/such":                              "not a folder",
-		"agent new x --kind claude --dir .":                                     "not a folder",
-		"agent new 'x y' --kind claude --dir /":                                 "name",
-		"agent new x --kind claude --dir / --text " + strings.Repeat("a", 8001): "more than",
+		"agent new --kind claude --dir '" + rootDir + "'":                                       "one name",
+		"agent new api --kind claude --dir '" + rootDir + "'":                                   "already exists",
+		"agent new x --kind vim --dir '" + rootDir + "'":                                        "cannot start",
+		"agent new x --kind claude --dir '" + filepath.Join(rootDir, "no", "such") + "'":        "not a folder",
+		"agent new x --kind claude --dir .":                                                     "not a folder",
+		"agent new 'x y' --kind claude --dir '" + rootDir + "'":                                 "name",
+		"agent new x --kind claude --dir '" + rootDir + "' --text " + strings.Repeat("a", 8001): "more than",
 	} {
 		execErr(t, srv, line, want)
 	}
@@ -143,7 +147,7 @@ func TestAgentNewErrors(t *testing.T) {
 		t.Fatal("a window was opened all the same")
 	}
 	empty, _ := newTestServer(t)
-	execErr(t, empty, "agent new x --kind claude --dir /", "run ngmux first")
+	execErr(t, empty, "agent new x --kind claude --dir '"+rootDir+"'", "run ngmux first")
 }
 
 func TestAgentFolderFollowsReports(t *testing.T) {
@@ -181,7 +185,7 @@ func TestAgentFolderFollowsReports(t *testing.T) {
 // An agent without hooks is unknown to ngmux, but its commands carry its mark.
 func TestAgentNewFromUnknownAgent(t *testing.T) {
 	srv, ff, sess := setupSession(t)
-	out := exec(t, srv, fmt.Sprintf("agent new c --kind claude --dir / --pane %d --by claude --text 'words of an agent'", ff.last().p.uid))
+	out := exec(t, srv, fmt.Sprintf("agent new c --kind claude --dir '"+rootDir+"' --pane %d --by claude --text 'words of an agent'", ff.last().p.uid))
 	wantText(t, out, "task #1 is for c", "until the user allows it")
 	if spec := specOf(t, ff.last()); !slices.Equal(spec.Argv, []string{"claude"}) || sess.cur != 0 {
 		t.Fatalf("spec = %+v, window %d", spec, sess.cur)
@@ -189,6 +193,9 @@ func TestAgentNewFromUnknownAgent(t *testing.T) {
 }
 
 func TestAgentNewShowsNoControlCharacters(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not allow control characters in file names")
+	}
 	srv, _, _ := setupSession(t)
 	dir := filepath.Join(t.TempDir(), "a\x1b[2Jb")
 	if err := os.Mkdir(dir, 0o755); err != nil {
@@ -204,7 +211,7 @@ func TestAgentNewNotInstalled(t *testing.T) {
 	srv, ff, _ := setupSession(t)
 	srv.findAgent = func(string) (string, error) { return "", errors.New("no") }
 	n := ff.count()
-	execErr(t, srv, "agent new x --kind claude --dir /", "not installed")
+	execErr(t, srv, "agent new x --kind claude --dir '"+rootDir+"'", "not installed")
 	if ff.count() != n || len(agentsOf(t, srv)) != 0 {
 		t.Fatal("a window was opened all the same")
 	}
@@ -235,9 +242,9 @@ func TestAgentsKnowEachOther(t *testing.T) {
 	if got := turn(t, srv, a, "a", "--on prompt"); got != "" {
 		t.Fatalf("told again what it knows: %q", got)
 	}
-	exec(t, srv, "agent new docs --kind codex --dir /")
+	exec(t, srv, "agent new docs --kind codex --dir '"+rootDir+"'")
 	got := turn(t, srv, a, "a", "--on prompt")
-	wantText(t, got, `"docs" (codex, works in "/")`, `"b"`)
+	wantText(t, got, fmt.Sprintf(`"docs" (codex, works in %q)`, rootDir), `"b"`)
 	if strings.Contains(got, `"a"`) {
 		t.Fatalf("a hears of itself: %q", got)
 	}
