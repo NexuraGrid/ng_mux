@@ -54,6 +54,10 @@ type agentPicker struct {
 	// toggled is whether the last key changed if the selected agent takes work
 	// from others.
 	toggled bool
+	// to is the agent a task is being typed for, text what is typed so far.
+	to, text string
+	// send is the task that the last key sent to the selected agent.
+	send string
 }
 
 func (a *agentPicker) refresh(list agentLister) {
@@ -64,6 +68,37 @@ func (a *agentPicker) refresh(list agentLister) {
 	a.agents = byFolder(a.agents)
 	if a.index() < 0 && len(a.agents) > 0 {
 		a.sel = a.agents[0].Name
+	}
+	if !hasAgent(a.agents, a.to) {
+		a.to, a.text = "", ""
+	}
+}
+
+// typed adds text, typed or pasted, to the task being written.
+func (a *agentPicker) typed(s string) {
+	if a.to != "" {
+		a.text += s
+	}
+}
+
+// write applies one key to the task being written.
+func (a *agentPicker) write(k string) {
+	switch k {
+	case "\r", "\n":
+		a.send = strings.TrimSpace(shown(a.text))
+		a.to, a.text = "", ""
+	case "\x1b", "\x03":
+		a.to, a.text = "", ""
+	case "\x7f", "\x08":
+		if a.text != "" {
+			a.text = dropLast(a.text)
+		}
+	case "\x15": // Ctrl-U
+		a.text = ""
+	default:
+		if k[0] >= 0x20 {
+			a.typed(k)
+		}
 	}
 }
 
@@ -79,7 +114,11 @@ func (a *agentPicker) index() int {
 
 // key applies one key. done closes the panel; pick is the agent to jump to.
 func (a *agentPicker) key(k string) (pick string, done bool) {
-	a.toggled = false
+	a.toggled, a.send = false, ""
+	if a.to != "" {
+		a.write(k)
+		return "", false
+	}
 	move := func(d int) {
 		if n := len(a.agents); n > 0 {
 			a.sel = a.agents[(a.index()+d+n)%n].Name
@@ -98,6 +137,10 @@ func (a *agentPicker) key(k string) (pick string, done bool) {
 	case len(k) == 1 && k[0] >= '1' && k[0] <= '9':
 		if i := int(k[0] - '1'); i < len(a.agents) {
 			return a.agents[i].Name, true
+		}
+	case k == "s":
+		if a.index() >= 0 {
+			a.to = a.sel
 		}
 	case k == "t":
 		if i := a.index(); i >= 0 {
@@ -227,7 +270,10 @@ func (a *agentPicker) popup(now time.Time, maxW, maxH int) (popup, bool) {
 	if i := a.index(); i >= 0 && a.agents[i].Accepts {
 		toggle = "t stop agent tasks"
 	}
-	p := popup{title: "agents", footer: "Enter go · n new · " + toggle + " · Esc close"}
+	p := popup{title: "agents", footer: "Enter go · s send task · n new · " + toggle + " · Esc close"}
+	if a.to != "" {
+		p.footer = "Enter send · Esc back"
+	}
 	var rows []popupRow
 	switch {
 	case a.err != nil:
@@ -242,8 +288,17 @@ func (a *agentPicker) popup(now time.Time, maxW, maxH int) (popup, bool) {
 		}
 	default:
 		room, foot := maxH-2, []popupRow(nil)
-		if i := a.index(); i >= 0 && room >= 5 {
-			foot = []popupRow{{kind: rowSpan}, {kind: rowSpan, text: detail(a.agents[i])}}
+		if i := a.index(); i >= 0 && (room >= 5 || a.to != "") {
+			line := detail(a.agents[i])
+			if a.to != "" {
+				// Of a long text the end is what is being typed.
+				label := "task for " + a.to + ": "
+				line = label + lastPart(shown(a.text), max(min(maxW-7, 70)-vterm.StringWidth(label), 8)) + "▏"
+			}
+			foot = []popupRow{{kind: rowSpan}, {kind: rowSpan, text: line}}
+			if room < 5 {
+				foot = foot[1:]
+			}
 			room -= len(foot)
 		}
 		list, hidden := a.list(now, maxW-6, room)
@@ -374,15 +429,25 @@ func pickAgent(br *inReader, out *lockedWriter, term *os.File, pal *theme.Palett
 			}
 			continue
 		}
-		key := string(rune(b))
+		key := string([]byte{b}) // a task may be typed in any alphabet
 		if b == 0x1b {
 			key = string(readEscBody(br))
 			if key == pasteStartSeq {
 				// Consumed whole, so none of it reaches the pane.
-				_ = readPaste(br, nil, func([]byte) error { return nil })
+				var text []byte
+				_ = readPaste(br, nil, func(p []byte) error {
+					text = append(text, p...)
+					return nil
+				})
+				// shown drops the line breaks: a task goes as one line.
+				a.typed(strings.Join(strings.Fields(strings.TrimSuffix(string(text), pasteEndSeq)), " "))
+				if !draw() {
+					return "", nil
+				}
+				continue
 			}
 		}
-		if key == "n" && a.err == nil {
+		if key == "n" && a.err == nil && a.to == "" {
 			name, err := fillAgentForm(br, area, d, a.agents, exec)
 			if name != "" || err != nil {
 				return name, err
@@ -397,6 +462,11 @@ func pickAgent(br *inReader, out *lockedWriter, term *os.File, pal *theme.Palett
 		pick, done := a.key(key)
 		if done {
 			return pick, nil
+		}
+		if a.send != "" {
+			// What the daemon answers shows on the status bar.
+			exec(JoinArgs([]string{"agent", "ask", a.sel, "--text", a.send}))
+			next = time.Now().Add(agentsRefresh)
 		}
 		if a.toggled {
 			ag := a.agents[a.index()]

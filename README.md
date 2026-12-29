@@ -345,8 +345,10 @@ The tab of a window carries the most urgent state of its agents:
 | `?`  | unknown | registered, nothing heard yet |
 
 `Ctrl-b a` lists the agents of every session, grouped by the folder they work in:
-arrows or `j` / `k` and `Enter`, or the number, go to its pane. `t` allows or
-stops tasks from other agents for the selected one. From a shell or a script:
+arrows or `j` / `k` and `Enter`, or the number, go to its pane. `s` sends a task
+to the selected agent: type it and press `Enter`. It is your own task, so the
+agent gets it when its turn ends even if it takes none from other agents. `t`
+allows or stops tasks from other agents. From a shell or a script:
 
 ```sh
 ngmux agent list                  # add --json for a script

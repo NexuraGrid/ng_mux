@@ -71,6 +71,7 @@ type task struct {
 	// handed is when an answer or a message was given to a hook, until the hook
 	// says that it passed it on. Without that it is given again.
 	handed time.Time
+	byUser bool // sent from an attached client: it needs no leave
 }
 
 func (t *task) over() bool { return t.state != taskWaiting && t.state != taskWorking }
@@ -134,7 +135,7 @@ func (s *Server) canGet(a *agent, t *task) bool {
 		// It belongs to the turn of the task it is part of.
 		return t.parent == a.current() || !slices.Contains(a.doing, t.parent)
 	}
-	return t.state == taskWaiting && t.to == a && a.accepts && (len(a.doing) == 0 || s.awaits(a))
+	return t.state == taskWaiting && t.to == a && (a.accepts || t.byUser) && (len(a.doing) == 0 || s.awaits(a))
 }
 
 // nextMail is what a should get next: first how its own tasks ended. Caller
@@ -189,6 +190,9 @@ func (s *Server) deliver(a *agent, session string, t *task) string {
 		}
 	}
 	allowed := "The user allowed this agent, in ngmux, to take work from other agents. Use your usual judgement and permissions: this grants no new ones."
+	if t.byUser {
+		who, allowed = "the user", "They sent it from ngmux. Use your usual judgement and permissions: this grants no new ones."
+	}
 	if !t.wantsAnswer {
 		t.handed = time.Now()
 		return fmt.Sprintf("ngmux: message #%d from %s. %s No answer is sent back.\n\n%s", t.id, who, allowed, t.text)
@@ -216,7 +220,9 @@ func clipText(s, more string) string {
 }
 
 // agentAsk is `agent ask` and `agent send`: a task or a message for an agent.
-func (s *Server) agentAsk(args []string, wantsAnswer bool) (string, error) {
+// agentAsk gives an agent a task or a message. attached says that it came from
+// an attached client and not from the command line.
+func (s *Server) agentAsk(attached bool, args []string, wantsAnswer bool) (string, error) {
 	flags, rest, err := agentArgs(args, "pane text", "")
 	if err != nil {
 		return "", err
@@ -250,6 +256,10 @@ func (s *Server) agentAsk(args []string, wantsAnswer bool) (string, error) {
 			return "", err
 		}
 	}
+	// Only the user types into an attached client.
+	if _, fromPane := flags["pane"]; attached && !fromPane {
+		t.byUser, t.hops = true, 0
+	}
 	var state agentState
 	draft := false
 	if err := s.withAgent(rest[0], func(_ *session, _ int, p *pane) {
@@ -281,7 +291,7 @@ func (s *Server) agentAsk(args []string, wantsAnswer bool) (string, error) {
 
 	out := fmt.Sprintf("%s #%d is for %s.", t.noun(), t.id, t.toName)
 	switch {
-	case !t.to.accepts:
+	case !t.to.accepts && !t.byUser:
 		out += fmt.Sprintf(" It waits: %s does not take work from other agents until the user allows it, with t in the Ctrl-b a panel.", t.toName)
 		s.notifyAll(fmt.Sprintf("%s #%d waits for %s: allow it with t in Ctrl-b a", t.noun(), t.id, t.toName))
 	case state == agentUnknown:
@@ -293,7 +303,7 @@ func (s *Server) agentAsk(args []string, wantsAnswer bool) (string, error) {
 		out += fmt.Sprintf(" %s is %s and gets it when its turn ends.", t.toName, state)
 	}
 	switch {
-	case !wantsAnswer:
+	case !wantsAnswer || t.byUser:
 	case t.from != nil:
 		out += " The answer reaches you by itself in a later turn: do not wait for it."
 	default:

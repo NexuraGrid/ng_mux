@@ -98,7 +98,7 @@ func TestAgentPickerPopup(t *testing.T) {
 	a := pickerWith(agents)
 	// Grouped by folder, and numbered in the order shown.
 	check(a, 78, 23, "/src/api ─", "> 1 backend  ● working 1m", "  2 docs     ● idle 17m", "/src/web ─", "  3 codex    ● blocked 6m",
-		"backend · window api (0:0.0) · quota 72%", "t allow agent tasks")
+		"backend · window api (0:0.0) · quota 72%", "s send task", "t allow agent tasks")
 	a.key("j")
 	check(a, 78, 23, "> 2 docs", "docs · window año (work:0.0) · quota unknown")
 	check(a, 40, 23, "…")
@@ -149,5 +149,49 @@ func TestAgentPickerStateColours(t *testing.T) {
 	}
 	if got["working"] != segKey || got["blocked"] != segAlert || got["idle"] != segRule {
 		t.Fatalf("styles = %v", got)
+	}
+}
+
+func TestAgentPickerSendsATask(t *testing.T) {
+	now := time.Unix(1060, 0)
+	text := func(a *agentPicker) string {
+		p, _ := a.popup(now, 78, 23)
+		return strings.Join(p.lines(), "\n")
+	}
+	a := pickerWith(threeAgents())
+	for _, k := range []string{"j", "s"} {
+		a.key(k)
+	}
+	for _, b := range []byte("añadí tq\x7f") { // as they come from the terminal
+		if _, done := a.key(string([]byte{b})); done {
+			t.Fatal("typing closed the panel")
+		}
+	}
+	if got := text(a); !strings.Contains(got, "task for codex: añadí t▏") || !strings.Contains(got, "Enter send · Esc back") {
+		t.Fatalf("panel:\n%s", got)
+	}
+	if _, done := a.key("\r"); done || a.send != "añadí t" || a.to != "" || a.sel != "codex" {
+		t.Fatalf("send = %q to = %q", a.send, a.to)
+	}
+	a.key("j")
+	if a.send != "" || a.sel != "docs" {
+		t.Fatalf("the panel did not go back to the list: %+v", a)
+	}
+	// Nothing to send, and Esc, leave the list as it was.
+	for _, k := range []string{"s", "\r", "s", "x", "\x1b"} {
+		if _, done := a.key(k); done || a.send != "" {
+			t.Fatalf("key %q: done %v send %q", k, done, a.send)
+		}
+	}
+	// A text longer than the panel shows its end.
+	a.key("s")
+	a.typed(strings.Repeat("long ", 40) + "the end")
+	if got := text(a); !strings.Contains(got, "the end▏") || !strings.Contains(got, "…") {
+		t.Fatalf("panel:\n%s", got)
+	}
+	// The agent it was for is gone.
+	a.refresh(func() ([]protocol.AgentInfo, error) { return threeAgents()[:1], nil })
+	if a.to != "" {
+		t.Fatalf("still typing for %q", a.to)
 	}
 }

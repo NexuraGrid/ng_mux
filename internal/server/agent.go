@@ -327,7 +327,7 @@ func cmdAgent(c *cmdCtx) (string, error) {
 	case "focus":
 		return "", c.srv.agentFocus(c.cl, args)
 	case "ask", "send":
-		return c.srv.agentAsk(args, c.args[0] == "ask")
+		return c.srv.agentAsk(c.cl != nil, args, c.args[0] == "ask")
 	case "allow":
 		return "", c.srv.agentAllow(c.cl, args)
 	case "turn":
