@@ -189,9 +189,35 @@ func TestAgentPickerSendsATask(t *testing.T) {
 	if got := text(a); !strings.Contains(got, "the end▏") || !strings.Contains(got, "…") {
 		t.Fatalf("panel:\n%s", got)
 	}
-	// The agent it was for is gone.
-	a.refresh(func() ([]protocol.AgentInfo, error) { return threeAgents()[:1], nil })
-	if a.to != "" {
-		t.Fatalf("still typing for %q", a.to)
+	// While the agent it is for is not listed, gone or not answered for, the keys
+	// still being typed stay text: none of them may act on another agent.
+	for name, lost := range map[string]agentLister{
+		"gone":   func() ([]protocol.AgentInfo, error) { return threeAgents()[:1], nil },
+		"failed": func() ([]protocol.AgentInfo, error) { return nil, errors.New("no answer") },
+	} {
+		a := pickerWith(threeAgents())
+		a.key("j")
+		a.key("s")
+		a.typed("fix")
+		a.refresh(lost)
+		if got := text(a); !strings.Contains(got, "codex is not listed") || !strings.Contains(got, "Esc back") {
+			t.Fatalf("%s: panel:\n%s", name, got)
+		}
+		for _, k := range []string{"t", "1", "n", "q", "\r"} {
+			if pick, done := a.key(k); pick != "" || done || a.toggled || a.send != "" {
+				t.Fatalf("%s: key %q acted: %q %v %+v", name, k, pick, done, a)
+			}
+		}
+		// It comes back: the text is still there and goes to it.
+		a.refresh(func() ([]protocol.AgentInfo, error) { return threeAgents(), nil })
+		a.key("\r")
+		if a.send != "fixt1nq" || a.sel != "codex" {
+			t.Fatalf("%s: send %q to %q", name, a.send, a.sel)
+		}
+		a.key("s")
+		a.refresh(lost)
+		if _, done := a.key("\x1b"); done || a.to != "" {
+			t.Fatalf("%s: Esc did not leave the text", name)
+		}
 	}
 }

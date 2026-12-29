@@ -69,9 +69,6 @@ func (a *agentPicker) refresh(list agentLister) {
 	if a.index() < 0 && len(a.agents) > 0 {
 		a.sel = a.agents[0].Name
 	}
-	if !hasAgent(a.agents, a.to) {
-		a.to, a.text = "", ""
-	}
 }
 
 // typed adds text, typed or pasted, to the task being written.
@@ -85,7 +82,10 @@ func (a *agentPicker) typed(s string) {
 func (a *agentPicker) write(k string) {
 	switch k {
 	case "\r", "\n":
-		a.send = strings.TrimSpace(shown(a.text))
+		if !hasAgent(a.agents, a.to) {
+			return // kept until it is listed again, or Esc
+		}
+		a.send, a.sel = strings.TrimSpace(shown(a.text)), a.to
 		a.to, a.text = "", ""
 	case "\x1b", "\x03":
 		a.to, a.text = "", ""
@@ -271,11 +271,18 @@ func (a *agentPicker) popup(now time.Time, maxW, maxH int) (popup, bool) {
 		toggle = "t stop agent tasks"
 	}
 	p := popup{title: "agents", footer: "Enter go · s send task · n new · " + toggle + " · Esc close"}
-	if a.to != "" {
+	// lost is that the agent a task is being typed for is not listed.
+	lost := a.to != "" && !hasAgent(a.agents, a.to)
+	switch {
+	case lost:
+		p.footer = "Esc back"
+	case a.to != "":
 		p.footer = "Enter send · Esc back"
 	}
 	var rows []popupRow
 	switch {
+	case lost:
+		rows = []popupRow{{kind: rowSpan, text: a.to + " is not listed: your task stays here until it is."}}
 	case a.err != nil:
 		rows = []popupRow{{kind: rowSpan, text: "cannot list agents: " + a.err.Error()}}
 	case len(a.agents) == 0:
