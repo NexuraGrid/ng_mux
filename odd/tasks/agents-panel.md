@@ -23,3 +23,4 @@ Branch: `feat/agents-panel`, from main `3d663bd`. Delivery: ask-on-risk. Tests: 
 - L1 User (2026-12-28): "esto de como se ven o como se le asignan tareas al agente se puede mejorar esto porque como ejemplo yo me perdi y no sabia lo de la t me gusta mucho lo de ver la carpeta de donde esta el otro agente seria bueno poder nno se agrupar o no se me entiendes la idea es mejora run poco este disenio y poder hacer las cosas mas claraas y faciles"
 - L2 A mock-up with these specs was proposed, in two deliveries. User: "Si me cierra bien ese diseñio"
 - L3 T2: a task sent from an attached client is the user's own, so it is delivered even to an agent that takes none from agents; the permission itself does not change. Risk: item 2.
+- L4 Native review (risk, reliability): one critical finding, R3-001: typed keys ran as commands when the target agent left the list. Fixed with a test, validated, approved and acknowledged.
