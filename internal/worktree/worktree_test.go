@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -220,6 +221,9 @@ func TestCreateWithoutGit(t *testing.T) {
 
 // Git before 2.31 repeats an option it does not know instead of failing.
 func TestCreateWithOldGit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in for an old git is a shell script")
+	}
 	dir := repo(t)
 	real, err := exec.LookPath("git")
 	if err != nil {

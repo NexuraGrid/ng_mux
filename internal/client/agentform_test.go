@@ -19,7 +19,7 @@ func workspace(t *testing.T) (dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", filepath.Join(dir, "home"))
+	setHome(t, filepath.Join(dir, "home"))
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	for _, name := range []string{"api", "web"} {
 		for _, args := range [][]string{{"init", "-q", filepath.Join(dir, name)},
@@ -34,6 +34,12 @@ func workspace(t *testing.T) (dir string) {
 	}
 	t.Chdir(filepath.Join(dir, "notes"))
 	return dir
+}
+
+// setHome moves the home folder, which Windows reads from another variable.
+func setHome(t *testing.T, dir string) {
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
 }
 
 func formIn(dir string, running ...protocol.AgentInfo) *agentForm {
@@ -99,7 +105,7 @@ func TestAgentFormOffersNeighbours(t *testing.T) {
 
 func TestAgentFormHomePath(t *testing.T) {
 	ws := workspace(t)
-	t.Setenv("HOME", ws)
+	setHome(t, ws)
 	f := formIn(filepath.Join(ws, "api"))
 	press(f, up)
 	typeIn(f, "~/")
@@ -209,7 +215,8 @@ func TestProjectsLeaveHomeForLast(t *testing.T) {
 	ws := workspace(t)
 	home := filepath.Join(ws, "home")
 	api := filepath.Join(ws, "api")
-	got := projects([]string{home, "/", api, api})
+	root := filepath.VolumeName(ws) + string(filepath.Separator)
+	got := projects([]string{home, root, api, api})
 	if len(got) != 4 || got[0] != api || got[1] != filepath.Join(ws, "web") || got[2] != home {
 		t.Fatalf("projects = %q", got)
 	}
