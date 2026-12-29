@@ -27,6 +27,9 @@ const (
 type popupRow struct {
 	key, text string
 	kind      popupRowKind
+	// lead is the start of an entry's text, painted in leadStyle.
+	lead      string
+	leadStyle segStyle
 }
 
 // popupCol is one column of a popup's body: its rows and the display widths of
@@ -103,6 +106,7 @@ const (
 	segText
 	segHead
 	segRule
+	segAlert
 )
 
 // popupSeg is a run of text in one style. lines joins the text; paint wraps
@@ -142,7 +146,13 @@ func (c popupCol) cell(r popupRow) []popupSeg {
 		}
 		return []popupSeg{{r.text, segHead}, {" ", segText}, {strings.Repeat("─", w-tw-1), segRule}}
 	default:
-		return []popupSeg{{fitWidth(r.key, c.keyW), segKey}, {"  " + fitWidth(r.text, c.textW), segText}}
+		segs := []popupSeg{{fitWidth(r.key, c.keyW), segKey}}
+		if r.lead == "" {
+			return append(segs, popupSeg{"  " + fitWidth(r.text, c.textW), segText})
+		}
+		lead := min(vterm.StringWidth(r.lead), c.textW)
+		return append(segs, popupSeg{"  ", segText}, popupSeg{fitWidth(r.lead, lead), r.leadStyle},
+			popupSeg{fitWidth(r.text, c.textW-lead), segText})
 	}
 }
 
@@ -196,6 +206,7 @@ func (p popup) paint(b *strings.Builder, row, col int, pal *theme.Palette) {
 		segText:  sgr(pal.PopupText),
 		segHead:  sgr(pal.PopupHead),
 		segRule:  sgr(pal.PopupRule),
+		segAlert: sgr(pal.Alert),
 	}
 	for i, line := range p.segments() {
 		fmt.Fprintf(b, "\x1b[%d;%dH", row+i, col)

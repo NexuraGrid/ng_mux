@@ -93,21 +93,27 @@ func TestAgentPickerPopup(t *testing.T) {
 			}
 		}
 	}
-	a := pickerWith(threeAgents())
-	check(a, 78, 23, "> 1 backend", "working  1m  72%  0:0.0 api", "  2 codex", "blocked  6m    ?  0:1.1 fish", "Enter go")
+	agents := threeAgents()
+	agents[0].Dir, agents[1].Dir, agents[2].Dir = "/src/api", "/src/web", "/src/api"
+	a := pickerWith(agents)
+	// Grouped by folder, and numbered in the order shown.
+	check(a, 78, 23, "/src/api ─", "> 1 backend  ● working 1m", "  2 docs     ● idle 17m", "/src/web ─", "  3 codex    ● blocked 6m",
+		"backend · window api (0:0.0) · quota 72%", "t allow agent tasks")
+	a.key("j")
+	check(a, 78, 23, "> 2 docs", "docs · window año (work:0.0) · quota unknown")
 	check(a, 40, 23, "…")
-	a.sel = "docs"
-	check(a, 78, 4, "> 3 docs", "+2 more")
+	a.key("j")
+	check(a, 78, 6, "/src/web", "> 3 codex", "+2 more")
+	check(a, 78, 4, "> 3 codex", "+2 more")
+	check(pickerWith(threeAgents()), 78, 23, "unknown folder ─", "> 1 backend")
 	check(pickerWith(nil), 78, 23, "press n", "ngmux agent install claude")
-	a.agents[0].Dir = "/src/api"
-	a.sel = "backend"
-	check(a, 78, 23, "0:0.0 api  /src/api")
-	a.agents[0].Dir = "/a/very/long/path/to/where/all/the/projects/are/kept/api-worktrees/fix-login"
-	check(a, 78, 23, "0:0.0 api  …", "/fix-login")
+	long := threeAgents()[:1]
+	long[0].Dir = "/a/very/long/path/to/where/all/the/projects/are/kept/api-worktrees/fix-login"
+	check(pickerWith(long), 50, 23, "…", "/fix-login")
 	failed := &agentPicker{}
 	failed.refresh(func() ([]protocol.AgentInfo, error) { return nil, errors.New("older server") })
 	check(failed, 78, 23, "older server")
-	if _, ok := a.popup(now, 20, 10); ok {
+	if _, ok := a.popup(now, 14, 10); ok {
 		t.Error("the panel was drawn where it does not fit")
 	}
 }
@@ -120,7 +126,8 @@ func TestAgentPickerTasks(t *testing.T) {
 		t.Fatalf("t did not allow tasks: %+v", a)
 	}
 	p, ok := a.popup(time.Unix(1060, 0), 78, 23)
-	if text := strings.Join(p.lines(), "\n"); !ok || !strings.Contains(text, "tasks on, 2 waiting") || !strings.Contains(text, "tasks #7") {
+	if text := strings.Join(p.lines(), "\n"); !ok || !strings.Contains(text, "takes agent tasks, 2 waiting") || !strings.Contains(text, "task #7") ||
+		!strings.Contains(text, "no tasks from agents") || !strings.Contains(text, "t stop agent tasks") {
 		t.Fatalf("panel:\n%s", text)
 	}
 	a.key("j")
@@ -129,5 +136,18 @@ func TestAgentPickerTasks(t *testing.T) {
 	}
 	if pick, done := pickerWith(nil).key("t"); pick != "" || done {
 		t.Fatal("t on an empty list")
+	}
+}
+
+func TestAgentPickerStateColours(t *testing.T) {
+	p, _ := pickerWith(threeAgents()).popup(time.Unix(1060, 0), 78, 23)
+	got := map[string]segStyle{}
+	for _, line := range p.segments() {
+		for _, s := range line {
+			got[strings.Fields(strings.TrimPrefix(s.s, "● ") + " .")[0]] = s.style
+		}
+	}
+	if got["working"] != segKey || got["blocked"] != segAlert || got["idle"] != segRule {
+		t.Fatalf("styles = %v", got)
 	}
 }
