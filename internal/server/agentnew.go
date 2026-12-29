@@ -82,7 +82,7 @@ func (s *Server) agentNew(args []string) (string, error) {
 		if pane, ok := flags["pane"]; ok {
 			ask = append(ask, "--pane", pane)
 		}
-		told, err := s.agentAsk(ask, true)
+		told, err := s.agentAsk(false, ask, true)
 		if err != nil {
 			return "", fmt.Errorf("%s runs, but did not get the task: %w", name, err)
 		}

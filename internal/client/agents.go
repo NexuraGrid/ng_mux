@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -53,6 +54,10 @@ type agentPicker struct {
 	// toggled is whether the last key changed if the selected agent takes work
 	// from others.
 	toggled bool
+	// to is the agent a task is being typed for, text what is typed so far.
+	to, text string
+	// send is the task that the last key sent to the selected agent.
+	send string
 }
 
 func (a *agentPicker) refresh(list agentLister) {
@@ -60,8 +65,40 @@ func (a *agentPicker) refresh(list agentLister) {
 	if a.err != nil {
 		a.agents = nil
 	}
+	a.agents = byFolder(a.agents)
 	if a.index() < 0 && len(a.agents) > 0 {
 		a.sel = a.agents[0].Name
+	}
+}
+
+// typed adds text, typed or pasted, to the task being written.
+func (a *agentPicker) typed(s string) {
+	if a.to != "" {
+		a.text += s
+	}
+}
+
+// write applies one key to the task being written.
+func (a *agentPicker) write(k string) {
+	switch k {
+	case "\r", "\n":
+		if !hasAgent(a.agents, a.to) {
+			return // kept until it is listed again, or Esc
+		}
+		a.send, a.sel = strings.TrimSpace(shown(a.text)), a.to
+		a.to, a.text = "", ""
+	case "\x1b", "\x03":
+		a.to, a.text = "", ""
+	case "\x7f", "\x08":
+		if a.text != "" {
+			a.text = dropLast(a.text)
+		}
+	case "\x15": // Ctrl-U
+		a.text = ""
+	default:
+		if k[0] >= 0x20 {
+			a.typed(k)
+		}
 	}
 }
 
@@ -77,7 +114,11 @@ func (a *agentPicker) index() int {
 
 // key applies one key. done closes the panel; pick is the agent to jump to.
 func (a *agentPicker) key(k string) (pick string, done bool) {
-	a.toggled = false
+	a.toggled, a.send = false, ""
+	if a.to != "" {
+		a.write(k)
+		return "", false
+	}
 	move := func(d int) {
 		if n := len(a.agents); n > 0 {
 			a.sel = a.agents[(a.index()+d+n)%n].Name
@@ -97,6 +138,10 @@ func (a *agentPicker) key(k string) (pick string, done bool) {
 		if i := int(k[0] - '1'); i < len(a.agents) {
 			return a.agents[i].Name, true
 		}
+	case k == "s":
+		if a.index() >= 0 {
+			a.to = a.sel
+		}
 	case k == "t":
 		if i := a.index(); i >= 0 {
 			a.agents[i].Accepts = !a.agents[i].Accepts
@@ -109,30 +154,135 @@ func (a *agentPicker) key(k string) (pick string, done bool) {
 	return "", false
 }
 
-// tasksText is the column on tasks, with the gap to the next one.
-func tasksText(ag protocol.AgentInfo) string {
-	if s := ag.TasksText(); s != "" {
-		return "tasks " + s + "  "
+// byFolder puts the agents of one folder together, keeping the folders and the
+// agents in them in the order they came.
+func byFolder(agents []protocol.AgentInfo) []protocol.AgentInfo {
+	first := map[string]int{}
+	for i, ag := range agents {
+		if _, ok := first[ag.Dir]; !ok {
+			first[ag.Dir] = i
+		}
 	}
-	return ""
+	out := slices.Clone(agents)
+	slices.SortStableFunc(out, func(a, b protocol.AgentInfo) int { return first[a.Dir] - first[b.Dir] })
+	return out
 }
 
-// where is the name of the agent's window and its folder, of which the end tells
-// most, in at most w columns if they fit at all.
-func where(ag protocol.AgentInfo, w int) string {
-	room := w - vterm.StringWidth(ag.WindowName) - 2
-	if ag.Dir == "" || room < 8 {
-		return ag.WindowName
+// tasksText says in words what the agent does with the tasks of other agents.
+func tasksText(ag protocol.AgentInfo) string {
+	var parts []string
+	switch {
+	case ag.Task != 0:
+		parts = append(parts, fmt.Sprintf("task #%d", ag.Task))
+	case ag.Accepts:
+		parts = append(parts, "takes agent tasks")
+	default:
+		parts = append(parts, "no tasks from agents")
 	}
-	return ag.WindowName + "  " + lastPart(tilde(ag.Dir), room)
+	if ag.Waiting > 0 {
+		parts = append(parts, fmt.Sprintf("%d waiting", ag.Waiting))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// detail is what only matters for the selected agent: where it is on screen and
+// how much of its quota it has used.
+func detail(ag protocol.AgentInfo) string {
+	quota := "unknown"
+	if ag.Usage != nil {
+		quota = ag.UsageText()
+	}
+	return fmt.Sprintf("%s · window %s (%s:%d.%d) · quota %s", ag.Name, ag.WindowName, ag.Session, ag.Window, ag.Index, quota)
+}
+
+// stateStyle makes the agents that need the user stand out.
+func stateStyle(state string) segStyle {
+	switch state {
+	case "blocked", "limited":
+		return segAlert
+	case "working":
+		return segKey
+	}
+	return segRule
+}
+
+// list is the agents under the folder each works in, in at most room lines
+// around the selected one, with the number of agents left out. textW is the most
+// a folder may take.
+func (a *agentPicker) list(now time.Time, textW, room int) (rows []popupRow, hidden int) {
+	nameW, stateW := 0, 0
+	for i, ag := range a.agents {
+		nameW = max(nameW, vterm.StringWidth(fmt.Sprintf("> %d %s", i+1, ag.Name)))
+		stateW = max(stateW, len(ag.State)+1+len(ag.Age(now)))
+	}
+	var all []popupRow
+	sel, header := 0, 0
+	for i, ag := range a.agents {
+		if i == 0 || ag.Dir != a.agents[i-1].Dir {
+			if i > 0 {
+				all = append(all, popupRow{kind: rowSpan})
+			}
+			folder := "unknown folder"
+			if ag.Dir != "" {
+				folder = lastPart(tilde(ag.Dir), textW)
+			}
+			all = append(all, popupRow{kind: rowHeader, text: folder})
+		}
+		cursor := "  "
+		if ag.Name == a.sel {
+			cursor, sel = "> ", len(all)
+			for header = sel - 1; all[header].kind != rowHeader; header-- {
+			}
+		}
+		all = append(all, popupRow{
+			key:       fmt.Sprintf("%s%d %s", cursor, i+1, ag.Name),
+			lead:      "● " + ag.State,
+			leadStyle: stateStyle(ag.State),
+			text:      fmt.Sprintf("%-*s  %s", stateW-len(ag.State), " "+ag.Age(now), tasksText(ag)),
+		})
+	}
+	if len(all) <= room {
+		return all, 0
+	}
+	room-- // the note
+	if room < 1 {
+		return nil, 0
+	}
+	lo := max(0, min(sel-room/2, len(all)-room))
+	rows = slices.Clone(all[lo : lo+room])
+	// The folder of the selected agent stays in sight.
+	if header < lo && room > 1 {
+		rows[0] = all[header]
+	}
+	hidden = len(a.agents)
+	for _, r := range rows {
+		if r.key != "" {
+			hidden--
+		}
+	}
+	return rows, hidden
 }
 
 // popup lays the panel out for a terminal area of maxW x maxH. When not all
 // agents fit, the ones around the selected one are shown.
 func (a *agentPicker) popup(now time.Time, maxW, maxH int) (popup, bool) {
-	p := popup{title: "agents", footer: "Enter go · n new · t take tasks from agents · Esc close"}
+	toggle := "t allow agent tasks"
+	if i := a.index(); i >= 0 && a.agents[i].Accepts {
+		toggle = "t stop agent tasks"
+	}
+	p := popup{title: "agents", footer: "Enter go · s send task · n new · " + toggle + " · Esc close"}
+	// lost is that the agent a task is being typed for is not listed.
+	lost := a.to != "" && !hasAgent(a.agents, a.to)
+	switch {
+	case lost:
+		p.footer = "Esc back"
+	case a.to != "":
+		p.footer = "Enter send · Esc back"
+	}
 	var rows []popupRow
 	switch {
+	case lost:
+		rows = []popupRow{{kind: rowSpan, text: a.to + " is not listed: your task stays here until it is."}}
 	case a.err != nil:
 		rows = []popupRow{{kind: rowSpan, text: "cannot list agents: " + a.err.Error()}}
 	case len(a.agents) == 0:
@@ -144,52 +294,39 @@ func (a *agentPicker) popup(now time.Time, maxW, maxH int) (popup, bool) {
 			{kind: rowSpan, text: "  ngmux agent install codex"},
 		}
 	default:
-		var w struct{ state, age, usage, tasks int }
-		for _, ag := range a.agents {
-			w.state = max(w.state, len(ag.State))
-			w.age = max(w.age, len(ag.Age(now)))
-			w.usage = max(w.usage, len(ag.UsageText()))
-			w.tasks = max(w.tasks, len(tasksText(ag)))
+		room, foot := maxH-2, []popupRow(nil)
+		if i := a.index(); i >= 0 && (room >= 5 || a.to != "") {
+			line := detail(a.agents[i])
+			if a.to != "" {
+				// Of a long text the end is what is being typed.
+				label := "task for " + a.to + ": "
+				line = label + lastPart(shown(a.text), max(min(maxW-7, 70)-vterm.StringWidth(label), 8)) + "▏"
+			}
+			foot = []popupRow{{kind: rowSpan}, {kind: rowSpan, text: line}}
+			if room < 5 {
+				foot = foot[1:]
+			}
+			room -= len(foot)
 		}
-		room := maxH - 2
-		if len(a.agents) > room {
-			room-- // the note
-		}
-		if room < 1 {
+		list, hidden := a.list(now, maxW-6, room)
+		if len(list) == 0 {
 			return popup{}, false
 		}
-		lo := max(0, min(a.index()-room/2, len(a.agents)-room))
-		hi := min(lo+room, len(a.agents))
-		keyW := 0
-		for i, ag := range a.agents[lo:hi] {
-			keyW = max(keyW, vterm.StringWidth(fmt.Sprintf("> %d %s", lo+i+1, ag.Name)))
-		}
-		for i, ag := range a.agents[lo:hi] {
-			cursor := "  "
-			if ag.Name == a.sel {
-				cursor = "> "
-			}
-			text := fmt.Sprintf("%-*s %*s  %*s  %-*s%s:%d.%d ", w.state, ag.State, w.age, ag.Age(now),
-				w.usage, ag.UsageText(), w.tasks, tasksText(ag), ag.Session, ag.Window, ag.Index)
-			rows = append(rows, popupRow{
-				key:  fmt.Sprintf("%s%d %s", cursor, lo+i+1, ag.Name),
-				text: text + where(ag, maxW-4-keyW-2-vterm.StringWidth(text)),
-			})
-		}
-		if hidden := len(a.agents) - (hi - lo); hidden > 0 {
+		if hidden > 0 {
 			p.note = fmt.Sprintf("+%d more", hidden)
 		}
+		rows = append(list, foot...)
 	}
 
 	col := popupCol{rows: rows}
 	for _, r := range rows {
-		if r.kind == rowSpan {
-			// A span covers key + "  " + text.
+		if r.kind != rowEntry {
+			// A span or a header covers key + "  " + text.
 			col.textW = max(col.textW, vterm.StringWidth(r.text)-2)
 			continue
 		}
 		col.keyW = max(col.keyW, vterm.StringWidth(r.key))
-		col.textW = max(col.textW, vterm.StringWidth(r.text))
+		col.textW = max(col.textW, vterm.StringWidth(r.lead+r.text))
 	}
 	// Room for the footer in the frame.
 	col.textW = max(col.textW, vterm.StringWidth(p.footer)-col.keyW)
@@ -299,15 +436,25 @@ func pickAgent(br *inReader, out *lockedWriter, term *os.File, pal *theme.Palett
 			}
 			continue
 		}
-		key := string(rune(b))
+		key := string([]byte{b}) // a task may be typed in any alphabet
 		if b == 0x1b {
 			key = string(readEscBody(br))
 			if key == pasteStartSeq {
 				// Consumed whole, so none of it reaches the pane.
-				_ = readPaste(br, nil, func([]byte) error { return nil })
+				var text []byte
+				_ = readPaste(br, nil, func(p []byte) error {
+					text = append(text, p...)
+					return nil
+				})
+				// shown drops the line breaks: a task goes as one line.
+				a.typed(strings.Join(strings.Fields(strings.TrimSuffix(string(text), pasteEndSeq)), " "))
+				if !draw() {
+					return "", nil
+				}
+				continue
 			}
 		}
-		if key == "n" && a.err == nil {
+		if key == "n" && a.err == nil && a.to == "" {
 			name, err := fillAgentForm(br, area, d, a.agents, exec)
 			if name != "" || err != nil {
 				return name, err
@@ -322,6 +469,11 @@ func pickAgent(br *inReader, out *lockedWriter, term *os.File, pal *theme.Palett
 		pick, done := a.key(key)
 		if done {
 			return pick, nil
+		}
+		if a.send != "" {
+			// What the daemon answers shows on the status bar.
+			exec(JoinArgs([]string{"agent", "ask", a.sel, "--text", a.send}))
+			next = time.Now().Add(agentsRefresh)
 		}
 		if a.toggled {
 			ag := a.agents[a.index()]

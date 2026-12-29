@@ -500,3 +500,31 @@ func TestAskSaysWhyItWaits(t *testing.T) {
 	defer sess.mu.Unlock()
 	wantText(t, sess.message, "after your next prompt")
 }
+
+// A task from the panel is the user's own, so it needs no leave to reach an
+// agent. The command line is open to agents, so from there it still does.
+func TestTaskFromTheUserNeedsNoLeave(t *testing.T) {
+	srv, _, b := twoAgents(t)
+	exec(t, srv, "agent send b --text 'from a command'")
+	if _, err := srv.execCommand(nil, "agent allow b off"); err == nil {
+		t.Fatal("allow needs the user")
+	}
+	srv.agentMu.Lock()
+	b.p.agent.accepts = false
+	srv.agentMu.Unlock()
+	out, err := srv.execCommand(&client{}, "agent ask b --text 'fix the login'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "allows it") || strings.Contains(out, "agent wait") {
+		t.Fatalf("out = %q", out)
+	}
+	got := turn(t, srv, b, "b", "--on prompt --id 2")
+	wantText(t, got, "task #2 from the user", "fix the login")
+	if strings.Contains(got, "from a command") || strings.Contains(got, "allowed this agent") {
+		t.Fatalf("got %q", got)
+	}
+	if a := agentNamed(t, srv, "b"); a.Accepts {
+		t.Fatal("sending a task changed what the agent accepts")
+	}
+}
